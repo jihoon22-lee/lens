@@ -8,13 +8,25 @@ public static partial class Comparison
     // Parse one value. Don't invent a number for dates, compound readings or pixels.
     [GeneratedRegex(@"^[^\d.,+\-]*([+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)[^\d.,+\-]*$",RegexOptions.CultureInvariant)]
     private static partial Regex Numeric();
-    public static decimal? Number(string text) =>
-        Numeric().Match(text.Trim().Replace('−','-')) is {Success:true} m &&
-        decimal.TryParse(m.Groups[1].Value,NumberStyles.Number,CultureInfo.InvariantCulture,out var n) ? n : null;
+    public static decimal? Number(string text)
+    {
+        var value=text.Trim().Replace('−','-');
+        var m=Numeric().Match(value);
+        if (!m.Success || !decimal.TryParse(m.Groups[1].Value,NumberStyles.Number,CultureInfo.InvariantCulture,out var n))return null;
+        var prefix=value[..m.Groups[1].Index].TrimEnd();
+        if (prefix.Equals("v",StringComparison.OrdinalIgnoreCase)||prefix.EndsWith('#')||
+            value.Contains('/') || value.Contains(':'))return null;
+        return n;
+    }
 
-    public static int ColumnIndex(Widget w,Reading r,int original) =>
-        original<w.Target.Headers.Length && r.Headers.Length>0
-            ? Array.IndexOf(r.Headers,w.Target.Headers[original]) : original;
+    public static int ColumnIndex(Widget w, Reading r, int original)
+    {
+        if(w.Target.Headers.Length==0)return original;
+        if(original<0 || original>=w.Target.Headers.Length)return -1;
+        var name=w.Target.Headers[original];
+        int index=Array.IndexOf(r.Headers,name);
+        return index==Array.LastIndexOf(r.Headers,name)?index:-1;
+    }
     public static string RowKey(Widget w,Reading r,string[] row) =>
         row.ElementAtOrDefault(ColumnIndex(w,r,0))??"";
     public static int[] Columns(Widget w, Reading r) => w.Columns.Length!=0?w.Columns:
@@ -30,6 +42,20 @@ public static partial class Comparison
     }
 
     public static string[][] Rows(Widget w,Reading r)=>Project(w,r).Select(row=>row.Cells).ToArray();
+    public static bool RowIdentityKnown(Widget w,Reading r)
+    {
+        var keys=r.Rows.Select(row=>RowKey(w,r,row)).ToArray();
+        return keys.All(k=>k.Length>0) && keys.Distinct().Count()==keys.Length;
+    }
+
+    public static bool Compatible(Widget w,Reading r)
+    {
+        if(w.Target.Kind!=r.Kind)return false;
+        if(r.Kind!="list")return true;
+        var indexes=Columns(w,r).Select(i=>ColumnIndex(w,r,i)).ToArray();
+        if(indexes.Any(i=>i<0) || r.Rows.Any(row=>indexes.Any(i=>i>=row.Length)))return false;
+        return (w.RowKeys.Length==0 && w.Rule.Mode!=AlertType.NewRow) || RowIdentityKnown(w,r);
+    }
 
     public static string Key(string[] row) => string.Join('\u001f',row);
     public static string Describe(Widget w,Reading r) => r.Kind switch
@@ -67,12 +93,24 @@ public static partial class Comparison
             trend=trend.Append(n).TakeLast(40).ToArray();
         else trend=[];
         string[] added=changed || reset ? [] : previous.Added;
-        if (changed && sample.Reading.Kind=="list")
+        if (last!=null && sample.Reading.Kind=="list" &&
+            RowIdentityKnown(w,sample.Reading) && RowIdentityKnown(w,last.Reading))
         {
             // A value changing in an existing named row does not create a new row.
             var baseline=last!.Reading;
             var existing=baseline.Rows.Select(row=>RowKey(w,baseline,row)).ToHashSet();
-            added=Project(w,sample.Reading).Where(row=>!existing.Contains(row.Id)).Select(row=>Key(row.Cells)).ToArray();
+            var newKeys=Project(w,sample.Reading).Where(row=>!existing.Contains(row.Id)).Select(row=>row.Id).ToArray();
+            if(newKeys.Length>0)
+            {
+                // Two rows can look identical after hiding their identifying column.
+                if(!changed)
+                {
+                    oldText=DescribeWithKey(w,baseline);
+                    newText=DescribeWithKey(w,sample.Reading);
+                    changed=true;
+                }
+                added=newKeys;
+            }
         }
         var now=new Observation { Last=sample,Attempted=sample.Time,Added=added, Trend=trend,
             MissedFrom=previous.MissedFrom,MissedUntil=previous.MissedUntil };
@@ -81,10 +119,20 @@ public static partial class Comparison
         var change=new History(w.Id,sample.Time,oldText,newText,visual?last!.Preview:null,visual?sample.Preview:null,notify);
         return new(now,change,notify);
     }
+    static string DescribeWithKey(Widget w,Reading r)=>string.Join('\n',Project(w,r).Select(row=>
+        row.Id+"  ·  "+string.Join("  ·  ",row.Cells)));
+
+    public static bool[] Highlights(Widget w,Observation current) => current.Last==null?[]:
+        Project(w,current.Last.Reading).Select(row=>current.Added.Contains(row.Id)).ToArray();
 }
 
 public static class Schedule
 {
+    public static Observation AfterInterruption(Widget w,Observation obs,DateTimeOffset now)
+    {
+        if(obs.Attempted==null || Next(w,obs) is not {} due || due>=now)return obs;
+        return obs with {MissedFrom=due,MissedUntil=now};
+    }
     public static DateTimeOffset? Next(Widget w, Observation obs) =>
         w.Paused || w.ManualOnly ? null :
             (obs.Attempted ?? DateTimeOffset.MinValue).AddMinutes(w.Interval);

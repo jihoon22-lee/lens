@@ -44,21 +44,19 @@ internal sealed class Renderer(string folder) : IDisposable
             var timer=Stopwatch.StartNew();
             while(!disposed && waiting.Count>0 && timer.Elapsed<TimeSpan.FromSeconds(12))
             {
-                if(!Wire.SameSite(first.Url,surface.Page.Source))throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
+                if(!Wire.SamePage(first.Url,surface.Page.Source))throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
                 if((await tools.Eval("Array.from(document.querySelectorAll('input[type=password]')).some(x=>x.getClientRects().length>0)")).GetBoolean())
                     throw new LensException("로그인이 필요합니다. 원본에서 확인하세요.");
                 foreach(var w in waiting.Values.ToArray())
                 {
                     var a=await tools.Locate(w.Target);
-                    if(!a.Ready) continue;
+                    if(!a.Ready || !Comparison.Compatible(w,a.Reading!)) continue;
                     await Task.Delay(120);
                     var b=await tools.Locate(w.Target);
-                    if(!b.Ready || a.Reading!.Clip!=b.Reading!.Clip)continue;
+                    if(!b.Ready || !a.Reading!.SameContent(b.Reading!))continue;
                     var image=await surface.Capture(b.Reading!.Clip);
                     var c=await tools.Locate(w.Target);
-                    if(!c.Ready || !Wire.SameSite(first.Url,surface.Page.Source) ||
-                        c.Reading!.Clip!=b.Reading.Clip || c.Reading.Text!=b.Reading.Text ||
-                        (b.Reading.Kind=="list" && !c.Reading.Rows.Select(Comparison.Key).SequenceEqual(b.Reading.Rows.Select(Comparison.Key))))continue;
+                    if(!c.Ready || !Wire.SamePage(first.Url,surface.Page.Source) || !b.Reading.SameContent(c.Reading!))continue;
                     results[w.Id]=new(w.Id,Images.Make(b.Reading,image),"");
                     waiting.Remove(w.Id);
                 }

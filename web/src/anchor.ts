@@ -4,6 +4,7 @@ export type Anchor = {
   v: 1; tag: string; path: string; attrs: Record<string, string>
   label: string; title: string; rowKey: string; column: string; headers: string[]
   parentId: string; kind: Kind; region: number[] | null; viewport: number[]
+  keyColumn?: string; scope?: string; classes?: string[]; numeric?: boolean
 }
 export type Reading = {
   clip: Rect; text: string; headers: string[]; rows: string[][]; kind: Kind; caption: string
@@ -11,16 +12,19 @@ export type Reading = {
 export type Result = {error: string} | {reading: Reading; anchor: Anchor}
 const blocks = 'article,section,figure,aside,li,tr,main,form,fieldset,[role=region],[role=listitem]'
 const priorities = ['id', 'data-testid', 'data-id', 'data-key', 'itemprop', 'aria-label', 'name']
-const forbidden = 'input,textarea,select,[contenteditable=true],iframe,object,embed,video,audio,[data-lens-menu]'
+const forbidden = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),iframe,object,embed,video,audio,[data-lens-menu]'
 const norm = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim().slice(0, 250) || ''
 const words = (el: Element | null | undefined) =>
   el ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
 const tags = (el: Element) => el.localName.toLowerCase()
-export function visible(el: Element) {
+function painted(el: Element) {
   const r = el.getBoundingClientRect()
   const css = getComputedStyle(el)
   return r.width >= 2 && r.height >= 2 && css.visibility === 'visible' &&
-    css.display !== 'none' && css.opacity !== '0' && !el.closest('[hidden],[aria-hidden=true]')
+    css.display !== 'none' && css.opacity !== '0'
+}
+export function visible(el: Element) {
+  return painted(el) && !el.closest('[hidden],[aria-hidden=true]')
 }
 export function eligible(el: Element | null): el is Element {
   return !!el && !el.closest(forbidden) && el !== document.documentElement && visible(el)
@@ -53,34 +57,64 @@ function contextTitle(el: Element) {
   return ''
 }
 function label(el: Element) {
+  const ref = el.getAttribute('aria-labelledby')
+  if (ref) {
+    const text = ref.split(/\s+/).map(id=>document.getElementById(id))
+      .filter(node=>node && node!==el && !node.contains(el)).map(words).join(' ')
+    if (text) return norm(text)
+  }
   const prev = el.previousElementSibling
   if (prev && prev.matches('label,dt,strong,b,span,small,h1,h2,h3,h4,h5,h6') &&
       !/\d/.test(words(prev)) && words(prev).length <= 64) return words(prev)
   return ''
 }
-function tableData(el: Element) {
+function tableData(el: Element, expected?: Anchor) {
   const table = el.closest('table')
-  if (!table) return {rowKey:'', column:'', headers:[]}
+  if (!table) return {rowKey:'', keyColumn:'', column:'', headers:[] as string[]}
   const heading = table.tHead?.rows[table.tHead.rows.length - 1] ||
-      (table.rows[0]?.querySelector('th') ? table.rows[0] : null)
+      (table.rows[0]?.matches(':has(> th:not([scope=row])):not(:has(> td))') ? table.rows[0] : null)
   const headers = heading ? Array.from(heading.cells).slice(0, 30).map(words) : []
   const cell = el.closest('td,th') as HTMLTableCellElement | null
   const row = el.closest('tr')
-  const key = row && row !== heading ? row.querySelector('th[scope="row"]') || row.cells[0] : null
+  const key = row && row !== heading
+    ? expected?.keyColumn ? row.cells[headers.indexOf(expected.keyColumn)] :
+      row.querySelector<HTMLTableCellElement>(':scope > th[scope="row"]') || row.cells[0]
+    : null
   return {
     rowKey: words(key),
+    keyColumn: key ? headers[key.cellIndex] || '' : '',
     column: cell ? headers[cell.cellIndex] || '' : '',
-    headers: el.matches('table,thead,tbody') ? headers : []
+    headers: el.matches('table,thead,tbody,tr') ? headers : [],
+    ambiguous: headers.length > 0 && (new Set(headers).size !== headers.length ||
+      headers.some(x=>!x) || !!heading?.querySelector('[colspan]:not([colspan="1"])'))
   }
 }
 function kindOf(el: Element, region: boolean): Kind {
-  if (region || el.matches('svg,canvas,img,picture') || el.querySelector('svg,canvas')) return 'area'
+  if (region || el.matches('svg,canvas,img,picture')) return 'area'
   if (el.matches('table,tbody,thead,tr,ol,ul,[role=list]')) return 'list'
-  if (!words(el)) return 'area'
+  if (!words(el) || el.querySelector('svg,canvas')) return 'area'
   return 'value'
 }
 function ancestorId(el: Element) {
   return stableValue(el.parentElement?.closest('[id]')?.id ?? '')
+}
+// A repeated component can have an identity on its wrapper, not on its amount.
+function componentKey(el: Element) {
+  const parent=el.parentElement?.closest('[data-id],[data-key],[data-testid]')
+  if (!parent) return ''
+  for (const name of ['data-id','data-key','data-testid']) {
+    const value=stableValue(parent.getAttribute(name))
+    if (value) return name+'='+value
+  }
+  return ''
+}
+function classHints(el: Element) {
+  return Array.from(el.classList).filter(c=>/^[A-Za-z][-_a-zA-Z]{2,60}$/.test(c) &&
+    !/^(?:is-|has-|js-|ng-|css-|active$|visible$|hidden$|selected$|red$|green$)/i.test(c))
+    .slice(0,3)
+}
+function looksNumeric(el: Element) {
+  return /^[^\d]*[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[^\d]*$/.test(words(el))
 }
 export function describe(el: Element, rect?: Rect): Anchor {
   const r = el.getBoundingClientRect()
@@ -89,9 +123,12 @@ export function describe(el: Element, rect?: Rect): Anchor {
     const v = stableValue(el.getAttribute(k))
     if (v) attrs[k] = v
   }
+  const {rowKey,keyColumn,column,headers}=tableData(el)
+  const kind=kindOf(el,!!rect)
   return {
     v:1, tag:tags(el), path:cssPath(el), attrs, label:label(el), title:contextTitle(el),
-    parentId:ancestorId(el), kind:kindOf(el, !!rect), ...tableData(el),
+    parentId:ancestorId(el), scope:componentKey(el), classes:classHints(el),
+    kind, rowKey, keyColumn, column, headers, numeric:kind==='value' && looksNumeric(el),
     region:rect ? [(rect.x-r.x)/r.width, (rect.y-r.y)/r.height, rect.width/r.width, rect.height/r.height] : null,
     viewport:[innerWidth,innerHeight]
   }
@@ -103,13 +140,15 @@ export function locate(a: Anchor): Element | null {
       !['area','value','list'].includes(a.kind)) return null
   const all = document.getElementsByTagName(a.tag)
   if (all.length > 15000) return null
-  const choices: {el:Element; score:number}[] = []
+  let match: Element | null = null
   const exactKeys = priorities.filter(k => Object.hasOwn(a.attrs, k))
   for (const el of all) {
     if (exactKeys.some(k => el.getAttribute(k) !== a.attrs[k])) continue
     if (a.parentId && a.parentId !== ancestorId(el)) continue
+    if (a.scope && a.scope !== componentKey(el)) continue
     if (a.rowKey || a.column || a.headers.length) {
-      const ctx = tableData(el)
+      const ctx = tableData(el,a)
+      if (ctx.ambiguous || (a.keyColumn && a.keyColumn !== ctx.keyColumn)) continue
       if (a.rowKey && ctx.rowKey !== a.rowKey) continue
       if (a.column && ctx.column !== a.column) continue
       if (a.headers.length && !a.headers.every(h => ctx.headers.includes(h))) continue
@@ -117,21 +156,18 @@ export function locate(a: Anchor): Element | null {
     if (a.label && a.label !== label(el)) continue
     if (a.title && a.title !== contextTitle(el)) continue
     if (!eligible(el) || kindOf(el, !!a.region) !== a.kind) continue
-    const key = exactKeys.length || a.rowKey || a.column || a.headers.length ||
-                a.title || a.label || a.parentId
-    if (!key && all.length !== 1) continue
-    let score = 0
-    if (a.rowKey && a.column) score += 12
-    if (exactKeys.length) score += 9
-    if (a.label || a.title) score += 6
-    if (a.parentId || a.headers.length || a.rowKey) score += 4
-    if (a.path === cssPath(el)) score += 1
-    choices.push({el,score})
-    if (choices.length > 32) return null
+    if (a.numeric && !looksNumeric(el)) continue
+    const identified = exactKeys.length || (a.rowKey && a.column)
+    const hasClass = a.classes?.some(c=>el.classList.contains(c))
+    if (!identified && a.classes?.length && !hasClass) continue
+    const context=identified || a.rowKey || a.column || a.headers.length ||
+      a.title || a.label || a.scope || a.parentId || hasClass
+    if (!context && !(all.length===1 && ['h1','canvas','svg','table','ul','ol','main','article','img'].includes(a.tag))) continue
+    // Never use a matching nth-of-type path to break a tie after an insertion.
+    if (match) return null
+    match=el
   }
-  choices.sort((x,y) => y.score - x.score)
-  if (choices.length !== 1 && (!choices.length || choices[0].score - choices[1].score < 3)) return null
-  return choices[0].el
+  return match
 }
 
 export function regionRect(el: Element, a: Anchor): Rect {
@@ -156,9 +192,10 @@ export function read(el: Element, a: Anchor): Result {
   const r = regionRect(el,a)
   if (r.width < 2 || r.height < 2 || r.width > 4096 || r.height > 4096 ||
       r.width * r.height > 6000000) return {error:'size'}
-  const sensitive = [el, ...el.querySelectorAll(forbidden)]
+  // Overlays can be siblings, and aria-hidden does not make a field invisible.
+  const sensitive = Array.from(document.querySelectorAll(forbidden))
   if (sensitive.some(x=>{
-    if (!x.matches(forbidden) || !visible(x)) return false
+    if (x.hasAttribute('data-lens-menu') || !painted(x)) return false
     const b = x.getBoundingClientRect()
     return b.right > r.x && b.left < r.x+r.width && b.bottom > r.y && b.top < r.y+r.height
   })) return {error:'private'}
@@ -166,8 +203,8 @@ export function read(el: Element, a: Anchor): Result {
     width:Math.round(r.width),height:Math.round(r.height) }
   const rows = a.kind === 'list' ? list(el) : []
   const text = a.kind === 'value' ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
-  const headers = tableData(el).headers
+  const headers = tableData(el,a).headers
   return { anchor:a, reading:{clip,kind:a.kind,text,headers,rows,
     caption:[...new Set([a.title,a.rowKey,a.column || a.label].filter(Boolean))].join(' · ').slice(0,120) ||
-      norm(el.getAttribute('aria-label')) || norm(document.title) || location.hostname} }
+      (norm(el.getAttribute('aria-label')) || norm(document.title) || location.hostname).slice(0,120)} }
 }

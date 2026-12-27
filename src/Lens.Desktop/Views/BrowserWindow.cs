@@ -75,7 +75,7 @@ internal sealed class BrowserWindow : Window
         if(stamp!=generation||closing)return;
         tools=helper;select.IsEnabled=true;
         status.Text="영역 선택으로 시작하세요. 클릭하거나 드래그해 조각을 만들 수 있습니다.";
-        if(!highlight||existing==null || !Wire.SameSite(existing.Url,web.Source)) return;
+        if(!highlight||existing==null || !Wire.SamePage(existing.Url,web.Source)) return;
         highlight=false;
         for(int i=0;i<10;i++)
         {
@@ -128,12 +128,12 @@ internal sealed class BrowserWindow : Window
             if(stamp!=generation || closing || url!=web.Source)return;
             var sample=Images.Make(data.Reading,image);
             var found=await tools.Locate(data.Anchor!);
-            if(!found.Ready)
+            if(!found.Ready || !found.Reading!.SameContent(data.Reading))
             {
                 status.Text="같은 영역을 고유하게 찾기 어렵습니다. 주변 제목이나 상위 요소까지 선택해 주세요.";
                 return;
             }
-            if(stamp!=generation || closing)return;
+            if(stamp!=generation || closing || url!=web.Source)return;
             if(EditorWindow.Preview(this,space,url,data.Anchor!,sample,existing))
                 Close();
             else status.Text="범위를 바꾸려면 영역 선택을 다시 누르세요.";

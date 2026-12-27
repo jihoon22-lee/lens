@@ -31,6 +31,8 @@ Run("parse a single value",()=>{
     Check(Comparison.Number("12 / 14")==null);
     Check(Comparison.Number("2026-12-20")==null);
     Check(Comparison.Number("3,45")==null);
+    Check(Comparison.Number("v2")==null && Comparison.Number("순번 #23")==null);
+    Check(Comparison.Number("−3.12")==-3.12m);
 });
 Run("establish and reset baseline without notification",()=>{
     var change=w with{Rule=new(AlertType.Change)};
@@ -76,8 +78,28 @@ Run("selected rows keep their identity as the first column moves",()=>{
     var table=w with {RowKeys=["C"],Rule=new(AlertType.NewRow),Target=w.Target with{Headers=["name","qty"]}};
     var current=Value("","list") with {Reading= new Reading{Kind="list",Headers=["qty","name"],Rows=[["5","A"],["6","C"]]}};
     Check(Comparison.Rows(table,current.Reading).Single().SequenceEqual(new[]{"C","6"}));
-    var previous=new Observation {Last=Value("","list",[["A","2"]])};
+    var previous=new Observation {Last=Value("","list") with {Reading=new Reading{Kind="list",Headers=["name","qty"],Rows=[["A","2"]]}}};
     Check(Comparison.Observe(table,previous,current,new()).Notify);
+});
+Run("new rows that have the same visible value keep separate identities",()=>{
+    var table=w with {Columns=[1],Rule=new(AlertType.NewRow),Target=w.Target with{Kind="list"}};
+    var before=Value("","list",[["x","4"],["b","4"]]);
+    var after=Value("","list",[["a","4"],["b","4"]]);
+    var result=Comparison.Observe(table,new Observation{Last=before},after,new());
+    Check(result.Notify && result.Change!.After.Contains('a') && result.Change.Before.Contains('x'));
+    Check(Comparison.Highlights(table,result.Observation).SequenceEqual(new[]{true,false}));
+    Check(!Comparison.Observe(table,result.Observation,after,new()).Notify);
+    Check(!Comparison.Compatible(table,after.Reading with {Rows=[["b","4"],["b","5"]]}));
+});
+Run("missing and repeated headers never silently map to the wrong data",()=>{
+    var table=w with {Target=w.Target with{Kind="list",Headers=["place","value"]}};
+    var reading=new Reading{Kind="list",Headers=["value","place"],Rows=[["8","North"]]};
+    Check(Comparison.Compatible(table,reading));
+    Check(!Comparison.Compatible(table,reading with{Headers=[]}));
+    Check(!Comparison.Compatible(table,reading with{Headers=["place","place"]}));
+    Check(!Comparison.Compatible(table,reading with{Rows=[["8"]]}));
+    Check(!reading.SameContent(reading with{Headers=["place","value"]}));
+    Check(reading.SameContent(reading with{Rows=[["8","North"]]}));
 });
 Run("visual changes never invent numbers",()=>{
     var a=Comparison.Observe(w,new(){Last=Value("","area")},Value("","area",p:6),new());
@@ -91,11 +113,39 @@ Run("group compatible viewports only, skip manual and paused",()=>{
     Check(Schedule.Next(w with{ManualOnly=true},start)==null);
     Check(Schedule.Batches([w,w with{Id=Guid.NewGuid()},w with{Target=w.Target with{Viewport=[800,600]}}]).Count()==2);
 });
+Run("mark missed scheduled intervals on resume without replaying them",()=>{
+    var later=now.AddHours(9);
+    var gap=Schedule.AfterInterruption(w,start,later);
+    Check(gap.MissedFrom==now.AddMinutes(5) && gap.MissedUntil==later);
+    Check(Schedule.AfterInterruption(w,start,now.AddMinutes(4))==start);
+    Check(Schedule.AfterInterruption(w with{Paused=true},start,later)==start);
+    Check(Schedule.AfterInterruption(w with{ManualOnly=true},start,later)==start);
+    var result=Comparison.Observe(w with{Rule=new(AlertType.Change)},gap,Value("1300") with {Time=later},new());
+    Check(result.Notify && result.Observation.MissedUntil==later && Schedule.Next(w,result.Observation)==later.AddMinutes(5));
+});
+Run("seven days of samples tolerate errors and only alert on entry",()=>{
+    var widget=w with{Rule=new(AlertType.AtLeast,"50")};
+    Observation state=new();
+    int alerts=0;
+    for(int minute=0;minute<7*24*60;minute++)
+    {
+        if(minute%60 is 5 or 6){state=state with{Error="offline"};continue;}
+        var item=Value((minute%60).ToString()) with {Time=now.AddMinutes(minute)};
+        var result=Comparison.Observe(widget,state,item,new());
+        if(result.Notify) alerts++;
+        state=result.Observation;
+    }
+    Check(alerts==7*24 && state.Error=="" && state.Trend.Length==40);
+});
 Run("reject non-web sources, userinfo, oversized clips",()=>{
     foreach(var u in new[]{"file:///a","javascript:alert(0)","https://me@example.test","data:,a",""})Check(!Wire.IsWeb(u));
     Check(!new Clip(-1,0,11,12).Safe());
     Check(!new Clip(0,0,4000,4000).Safe());
     Check(!Wire.SameSite("https://example.test/page","https://example.test.evil.test/page"));
+    Check(!Wire.SamePage(w.Url,"https://example.test/login"));
+    Check(!Wire.SamePage(w.Url,w.Url+"?id=987"));
+    Check(!Wire.SamePage(w.Url,w.Url+"#other"));
+    Check(Wire.SamePage(w.Url,"https://EXAMPLE.test:443/tickets"));
 });
 Run("SQLite restart, bounded history, merge and rollback on invalid backup",()=>{
     var folder=Directory.CreateTempSubdirectory("lens-test-");

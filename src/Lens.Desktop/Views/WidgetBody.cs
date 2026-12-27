@@ -36,7 +36,12 @@ internal static class WidgetBody
         var value=Txt(number,miniature?26:34,"Ink",true);
         value.ToolTip=number;
         var trend=obs.Trend;
-        decimal? delta=trend.Length<2?null:trend[^1]-trend[^2];
+        double? delta=null;
+        if(trend.Length>=2)
+        {
+            try { delta=(double)(trend[^1]-trend[^2]); }
+            catch(OverflowException){delta=(double)trend[^1]-(double)trend[^2];}
+        }
         var panel=Col(label);
         if(number.Length<30)
         {
@@ -53,16 +58,17 @@ internal static class WidgetBody
         }
         if(delta is {} d)
         {
-            var diff=d==0?"변동 없음":d.ToString("+#,0.####;-#,0.####;0",System.Globalization.CultureInfo.InvariantCulture);
+            var format=Math.Abs(d)<0.0001 || Math.Abs(d)>1e12 ? "+0.###E+0;-0.###E+0" : "+#,0.####;-#,0.####;0";
+            var diff=d==0?"변동 없음":d.ToString(format,System.Globalization.CultureInfo.InvariantCulture);
             panel.Children.Add(Txt(diff+"   ·   직전 확인 대비",11,d==0?"Muted":"Accent",true));
         }
         if(trend.Length>=2 && !miniature)
         {
-            var min=trend.Min();var max=trend.Max();
+            var min=(double)trend.Min();var max=(double)trend.Max();
             var shape=new Polyline{StrokeThickness=2.3,StrokeLineJoin=PenLineJoin.Round,
                 Stretch=Stretch.Fill,Stroke=B("Accent"),Height=30};
             for(int i=0;i<trend.Length;i++)
-                shape.Points.Add(new Point(i*5,max==min?15:30-(double)((trend[i]-min)/(max-min))*30));
+                shape.Points.Add(new Point(i*5,max==min?15:30-((double)trend[i]-min)/(max-min)*30));
             panel.Children.Add(shape.Marg(top:12));
         }
         panel.VerticalAlignment=VerticalAlignment.Center;
@@ -97,7 +103,8 @@ internal static class WidgetBody
             var titles=w.Target.Headers.Length>0?w.Target.Headers:reading.Headers;
             AddRow(columns.Select(i=>titles.ElementAtOrDefault(i)??"").ToArray(),true,false);
         }
-        foreach(var r in rows.Take(miniature?3:100))AddRow(r,false,obs.Added.Contains(Comparison.Key(r)));
+        var highlights=Comparison.Highlights(w,obs);
+        for(int i=0;i<Math.Min(rows.Length,miniature?3:100);i++) AddRow(rows[i],false,highlights[i]);
         if(rows.Length==0)return Txt("표에 표시할 행이 없습니다.",12,"Muted").Marg(12);
         if(miniature)return grid;
         return new ScrollViewer{Content=grid,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,

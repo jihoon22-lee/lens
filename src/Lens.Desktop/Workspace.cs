@@ -106,9 +106,10 @@ internal sealed class Workspace : IDisposable
             foreach(var w in widgets.Values.ToArray())
             {
                 var state=Last(w.Id);
-                if (state.Attempted!=null && Schedule.Next(w,state) is {} next && next<now)
+                var recovered=Schedule.AfterInterruption(w,state,now);
+                if (recovered!=state)
                 {
-                    observations[w.Id]=state with {MissedFrom=next,MissedUntil=now};
+                    observations[w.Id]=recovered;
                     Changed?.Invoke(w.Id);
                 }
             }
@@ -116,7 +117,7 @@ internal sealed class Workspace : IDisposable
         lastTick=now;
         _=Refresh(widgets.Values.Where(w=>Schedule.Next(w,Last(w.Id))<=now));
     }
-    public Task RefreshOne(Widget w)=>Refresh([w]);
+    public Task RefreshOne(Widget w)=>Find(w.Id) is {} latest ? Refresh([latest]):Task.CompletedTask;
     public Task RefreshVisible()=>Refresh(widgets.Values.Where(w=>!w.Paused));
     Task Refresh(IEnumerable<Widget> items)
     {

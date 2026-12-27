@@ -17,6 +17,15 @@ public static class Wire
     public static bool SameSite(string a, string b) =>
         IsWeb(a) && IsWeb(b) && new Uri(a).GetLeftPart(UriPartial.Authority)
             .Equals(new Uri(b).GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+
+    // A sign-in, consent or error page can have the same site and a familiar layout.
+    public static bool SamePage(string a, string b)
+    {
+        if(!SameSite(a,b))return false;
+        var original=new Uri(a);
+        var current=new Uri(b);
+        return original.PathAndQuery==current.PathAndQuery && original.Fragment==current.Fragment;
+    }
 }
 
 public readonly record struct Clip(double X, double Y, double Width, double Height)
@@ -34,9 +43,13 @@ public sealed record Anchor
     public string Label { get; init; } = "";
     public string Title { get; init; } = "";
     public string RowKey { get; init; } = "";
+    public string KeyColumn { get; init; } = "";
     public string Column { get; init; } = "";
     public string[] Headers { get; init; } = [];
     public string ParentId { get; init; } = "";
+    public string Scope { get; init; } = "";
+    public string[] Classes { get; init; } = [];
+    public bool Numeric { get; init; }
     public string Kind { get; init; } = "value";
     public double[]? Region { get; init; }
     public int[] Viewport { get; init; } = [1200, 800];
@@ -44,7 +57,8 @@ public sealed record Anchor
     public bool Valid() => V == 1 && Tag is {Length: > 0 and < 60} && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
         Path is {Length: <= 4096} && Attrs is {Count: <= 10} && Attrs.All(p=>p.Key.Length<=32 && p.Value is {Length:<=150}) &&
         Kind is "value" or "area" or "list" && Headers is {Length: <= 30} &&
-        Headers.All(v=>v is {Length:<=250}) && new[]{Label,Title,RowKey,Column,ParentId}.All(v=> v is {Length:<=250}) &&
+        Headers.All(v=>v is {Length:<=250}) && new[]{Label,Title,RowKey,KeyColumn,Column,ParentId,Scope}.All(v=> v is {Length:<=250}) &&
+        Classes is {Length:<=3} && Classes.All(h=>h is {Length:>0 and <=64} && !h.Any(char.IsWhiteSpace)) &&
         (Region == null || Region is [_,_,>0,>0] && Region.All(v=>v is >= -0.01 and <= 1.01) &&
             Region[0]+Region[2]<=1.01 && Region[1]+Region[3]<=1.01) &&
         Viewport is [>0 and <= 16384,>0 and <=16384];
@@ -58,6 +72,9 @@ public sealed record Reading
     public string[] Headers { get; init; } = [];
     public string[][] Rows { get; init; } = [];
     public string Caption { get; init; } = "";
+    public bool SameContent(Reading other) => Kind==other.Kind && Clip==other.Clip &&
+        Text==other.Text && Headers.SequenceEqual(other.Headers) && Rows.Length==other.Rows.Length &&
+        Rows.Zip(other.Rows).All(pair=>pair.First.SequenceEqual(pair.Second));
     public bool Valid() => Clip.Safe() && Kind is "value" or "area" or "list" &&
         Text is {Length: <= 250} && Caption is {Length:<=200} && Headers is {Length:<=30}
         && Headers.All(h=>h is {Length:<=250}) && Rows is {Length:<=100} &&

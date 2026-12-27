@@ -172,6 +172,8 @@ internal sealed class EditorWindow : Window
             w.Check();
             if(columns.Count>0 && columns.All(p=>p.box.IsChecked!=true))
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");
+            if(state.Last is {} sample && !Comparison.Compatible(w,sample.Reading))
+                throw new InvalidDataException("표의 열 제목과 첫 열의 값이 비어 있거나 중복됩니다. 고유한 제목과 행이 있는 표를 골라 주세요.");
             if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost && state.Last!=null &&
                 Comparison.Number(state.Last.Reading.Text)==null)
                 throw new InvalidDataException("숫자 하나가 표시되는 부분을 선택해 주세요.");

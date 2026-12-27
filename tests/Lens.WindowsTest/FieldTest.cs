@@ -27,7 +27,8 @@ internal static class FieldTest
     public static async Task Sites()
     {
         int passed=0;
-        foreach(string url in new[]{"https://example.org/","https://www.python.org/downloads/"})
+        string[] urls=["https://www.python.org/downloads/", "https://www.iana.org/help/example-domains"];
+        foreach(string url in urls)
         {
             try
             {
@@ -40,12 +41,16 @@ internal static class FieldTest
                     await Task.Delay(500);
                     var control=new PageTools(surf.Page);
                     await control.Attach();
-                    if(!(await control.Eval("!!document.querySelector('h1')")).GetBoolean())
-                        throw new Exception("page has no heading");
+                    Console.WriteLine(new Uri(url).Host+" "+await control.Eval("""
+                        ({title:document.title.slice(0,80), headings:[...document.querySelectorAll('h1')].map(h=>[h.clientWidth,h.clientHeight]),
+                        status:performance.getEntriesByType('navigation')[0]?.responseStatus})
+                        """));
+                    if(!(await control.Eval("[...document.querySelectorAll('h1')].some(h=>h.clientHeight>0)")).GetBoolean())
+                        throw new Exception("page has no visible heading");
                     await control.Eval("LensPick.begin()");
                     await control.Eval("""
                     (()=>{
-                      const heading=document.querySelector('h1');
+                      const heading=[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0);
                       heading.scrollIntoView({block:'center',behavior:'instant'});
                       const r=heading.getBoundingClientRect();
                       for (const type of ['pointerdown','pointerup'])
@@ -57,6 +62,7 @@ internal static class FieldTest
                     await Task.Delay(700);
                     var selection=await control.Take();
                     if(selection?.Ready!=true)throw new Exception("selection missing");
+                    Console.WriteLine($"Target {selection.Anchor!.Tag} of kind {selection.Anchor.Kind}, matched before closing: {(await control.Locate(selection.Anchor)).Ready}");
                     widget=new Widget{Name="heading",Url=url,Target=selection.Anchor!};
                 }
                 await Task.Delay(1500);
@@ -67,7 +73,7 @@ internal static class FieldTest
             }
             catch(Exception e){Console.Error.WriteLine($"{new Uri(url).Host}: {e.Message}");}
         }
-        if(passed!=2)throw new Exception($"Only {passed} sites were confirmed");
+        if(passed!=urls.Length)throw new Exception($"Only {passed} sites were confirmed");
     }
 
     public static async Task Soak(int minutes)
