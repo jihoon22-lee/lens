@@ -8,6 +8,9 @@ internal sealed class Workspace : IDisposable
 {
     public readonly Store Store;
     public readonly Renderer Renderer;
+    public readonly RecoveryFiles Recovery;
+    bool layoutSaved;
+    public string RecoveryWarning { get; private set; } = "";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Dictionary<Guid, Widget> widgets = [];
     readonly Dictionary<Guid, Widget> trash = [];
@@ -25,6 +28,7 @@ internal sealed class Workspace : IDisposable
     public Workspace(string folder)
     {
         Directory.CreateDirectory(folder);
+        Recovery = new RecoveryFiles(folder);
         Store = new Store(Path.Combine(folder, "board.sqlite"), new LocalProtection());
         Renderer = new Renderer(Path.Combine(folder, "Browser"));
         Options = Store.Settings();
@@ -40,7 +44,26 @@ internal sealed class Workspace : IDisposable
             var loaded = Store.Last(widget.Id);
             observations.Add(widget.Id, Paused(widget) ? loaded with { Pending = null } : loaded);
         }
+        if (Store.NeedsUpgrade)
+        {
+            try
+            {
+                if (widgets.Count > 0)
+                    SaveRecovery();
+                if (Store.UnreadableCount == 0)
+                    Store.MarkUpgraded();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException or InvalidDataException)
+            {
+                RecoveryWarning = "복구용 백업을 만들 수 없어 데이터 형식 전환을 보류했습니다.";
+            }
+        }
         timer.Tick += (_, _) => Tick();
+    }
+    void SaveRecovery()
+    {
+        Recovery.Save(Store.Export(Options, Widgets));
+        RecoveryWarning = "";
     }
     public void Start()
     {
@@ -53,8 +76,9 @@ internal sealed class Workspace : IDisposable
     public bool IsBusy(Guid id) => busy.Contains(id);
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
-    public DateTimeOffset? Next(Widget w) => Paused(w) ? null : Schedule.Next(w, Last(w.Id));
-    public Task RefreshGroup(string group) => Refresh(widgets.Values.Where(w => w.Group == group && !Paused(w)));
+    bool CanSchedule(Widget w) => !Paused(w) && !w.DirectOnly && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
+    public DateTimeOffset? Next(Widget w) => CanSchedule(w) ? Schedule.Next(w, Last(w.Id)) : null;
+    public Task RefreshGroup(string group) => Refresh(widgets.Values.Where(w => w.Group == group && CanSchedule(w)));
     public void ToggleGroup(string group, bool pause)
     {
         if (group.Length == 0)
@@ -64,6 +88,7 @@ internal sealed class Workspace : IDisposable
         var selected = groups.Contains(group);
         var updated = selected ? groups.Where(x => x != group).ToArray() : groups.Append(group).ToArray();
         var next = pause ? options with { PausedGroups = updated } : options with { HiddenGroups = updated };
+        SaveRecovery();
         Store.Save(next);
         Options = next;
         foreach (var w in widgets.Values.Where(w => w.Group == group).ToArray())
@@ -79,9 +104,11 @@ internal sealed class Workspace : IDisposable
     }
     public void Configure(Options next)
     {
+        SaveRecovery();
         Store.Save(next);
         Options = next;
         SettingsChanged?.Invoke();
+        PlanNextTick();
     }
     void Invalidate(Guid id)
     {
@@ -91,6 +118,12 @@ internal sealed class Workspace : IDisposable
     }
     void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true, DateTimeOffset? confirmSince = null)
     {
+        if (widgets.TryGetValue(w.Id, out var previous) && previous != w && (invalidate || !layoutSaved))
+        {
+            SaveRecovery();
+            if (!invalidate)
+                layoutSaved = true;
+        }
         Store.Save(w, observation, history, confirmSince);
         if (invalidate)
             Invalidate(w.Id);
@@ -147,7 +180,7 @@ internal sealed class Workspace : IDisposable
             return;
         var restored = removed with { RemovedAt = null };
         var previous = Store.Last(id) with { Pending = null };
-        Store.Save(restored, previous);
+        Store.Save(restored, Store.SampleDamaged(id) ? null : previous);
         trash.Remove(id);
         widgets.Add(id, restored);
         observations[id] = previous;
@@ -182,8 +215,14 @@ internal sealed class Workspace : IDisposable
     }
     public void Restore(Backup backup)
     {
-        Store.Restore(backup);
+        SaveRecovery();
+        backup = Store.Restore(backup);
         Options = backup.Options;
+        foreach (var other in widgets.Values.Where(w => !backup.Widgets.Any(next => next.Id == w.Id)).ToArray())
+        {
+            Invalidate(other.Id);
+            Changed?.Invoke(other.Id);
+        }
         foreach (var w in backup.Widgets)
         {
             Invalidate(w.Id);
@@ -233,7 +272,7 @@ internal sealed class Workspace : IDisposable
     {
         if (closed)
             return;
-        var available = widgets.Values.Where(w => !w.DirectOnly && !Paused(w)).ToArray();
+        var available = widgets.Values.Where(CanSchedule).ToArray();
         var now = DateTimeOffset.UtcNow;
         lastTick = now;
         foreach (var w in available)
@@ -248,7 +287,7 @@ internal sealed class Workspace : IDisposable
         PlanNextTick();
     }
     public Task RefreshOne(Widget w) => Find(w.Id) is { } latest ? Refresh([latest]) : Task.CompletedTask;
-    public Task RefreshVisible() => Refresh(widgets.Values.Where(w => !Paused(w)));
+    public Task RefreshVisible() => Refresh(widgets.Values.Where(CanSchedule));
     Task Refresh(IEnumerable<Widget> items)
     {
         var due = items.Where(w => !w.DirectOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
@@ -285,6 +324,8 @@ internal sealed class Workspace : IDisposable
                 }
                 else
                 {
+                    if (Store.SampleDamaged(id))
+                        continue;
                     if (result.Ambiguous)
                     {
                         var locked = w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true };
@@ -324,7 +365,7 @@ internal sealed class Workspace : IDisposable
             }
             if (!closed && retryAfterResume.Count > 0)
                 _ = Refresh(batch.Where(w => retryAfterResume.Remove(w.Id))
-                    .Select(w => Find(w.Id)).OfType<Widget>().Where(w => !Paused(w)));
+                    .Select(w => Find(w.Id)).OfType<Widget>().Where(CanSchedule));
             PlanNextTick();
         }
     }

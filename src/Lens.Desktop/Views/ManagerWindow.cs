@@ -179,6 +179,8 @@ internal sealed partial class ManagerWindow : Window
         nav.Children.Add(NavButton("issues", "확인 필요", "\uE7BA", items.Count(w => Space.Last(w.Id).Error != "")));
         nav.Children.Add(NavButton("paused", "일시정지", "\uE769", items.Count(Space.Paused)));
         nav.Children.Add(NavButton("history", "변경 기록", "\uE81C", null));
+        var problems = Space.Store.UnreadableCount + (Space.RecoveryWarning.Length == 0 ? 0 : 1);
+        nav.Children.Add(NavButton("diagnostics", problems > 0 ? "진단 · 확인 필요" : "로컬 진단", "\uE9D9", problems > 0 ? problems : null));
         if (Space.Trash.Any())
             nav.Children.Add(NavButton("trash", "휴지통", "\uE74D", Space.Trash.Count()));
         else if (section == "trash")
@@ -202,7 +204,7 @@ internal sealed partial class ManagerWindow : Window
         full |= before != section;
         if (peek != null)
             peek.Content = PeekLabel();
-        if (!full && (section == "settings" || section == "history" && historyRevision == Space.Store.HistoryRevision))
+        if (!full && (section is "settings" or "diagnostics" || section == "history" && historyRevision == Space.Store.HistoryRevision))
             return;
         if (!full && cards != null && Space.Widgets.Any() && section != "history")
         {
@@ -217,6 +219,9 @@ internal sealed partial class ManagerWindow : Window
         page.Children.Clear();
         switch (section)
         {
+            case "diagnostics":
+                page.Children.Add(DiagnosticsPage());
+                return;
             case "trash":
                 page.Children.Add(TrashPage());
                 return;

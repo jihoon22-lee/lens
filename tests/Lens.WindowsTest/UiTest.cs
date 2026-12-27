@@ -131,7 +131,13 @@ internal static class UiTest
             if (backup.Widgets.Length != 4)
                 throw new Exception("DPAPI backup");
             await FirstRun.Run(shell);
+            FirstRun.Click(board, "로컬 진단");
+            await Shot(board, "diagnostics");
             VerifyGroupsAndTrash(space, first, meeting);
+            if (space.Recovery.Count is < 1 or > 5)
+                throw new Exception("automatic backup retention");
+            foreach (var path in Directory.GetFiles(space.Recovery.DirectoryPath, "*.lensbackup"))
+                space.Store.PreviewBackup(File.ReadAllBytes(path));
             board.Destroy();
             Console.WriteLine("WPF library, edit, history, dark theme, DPAPI backup OK");
         }

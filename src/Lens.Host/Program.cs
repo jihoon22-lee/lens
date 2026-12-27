@@ -4,6 +4,7 @@ using System.Text.Json;
 using Lens.Core;
 using Lens.Desktop;
 
+if (args is ["--installed-files", var outputFile]) return InstalledFiles.Inventory(outputFile);
 const string origin = "chrome-extension://odggmmhghicmojjnipffbdgleonhkinc/";
 if (args.Length == 0 || args[0] != origin) return 2;
 using var input = Console.OpenStandardInput();

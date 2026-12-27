@@ -397,6 +397,61 @@ Run("legacy rules keep immediate alerts and no cooldown", () =>
     var rule = JsonSerializer.Deserialize<Alert>("""{"mode":1,"term":""}""", Wire.Json);
     Check(rule == new Alert(AlertType.Change));
 });
+Run("one unreadable row does not hide healthy widgets, observations or history", () =>
+{
+    var folder = Directory.CreateTempSubdirectory("lens-damage-");
+    try
+    {
+        var path = Path.Combine(folder.FullName, "board.sqlite");
+        var bad = w with { Id = Guid.NewGuid(), Name = "broken" };
+        var missing = w with { Id = Guid.NewGuid(), Name = "missing" };
+        using var store = new Store(path, new TestOnly());
+        store.Save(new Options());
+        foreach (var item in new[] { w, bad, missing })
+            store.Save(item, start, new History(item.Id, now, "1", "2", null, null, false));
+        using (var sql = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            sql.Open();
+            using var cmd = sql.CreateCommand();
+            cmd.CommandText = """
+                UPDATE widgets SET config=x'ff' WHERE id=$bad;
+                UPDATE samples SET data=x'7b7d00' WHERE id=$missing;
+                UPDATE settings SET data=x'00';
+                UPDATE history SET data=x'00' WHERE id=$bad;
+                """;
+            cmd.Parameters.AddWithValue("$bad", bad.Id.ToString("N"));
+            cmd.Parameters.AddWithValue("$missing", missing.Id.ToString("N"));
+            cmd.ExecuteNonQuery();
+        }
+        Check(store.Widgets().Count() == 2 && store.History().Count == 2);
+        Check(store.Last(w.Id).Last?.Reading.Text == first.Reading.Text);
+        Check(store.Last(missing.Id).Error.Length > 0 && store.SampleDamaged(missing.Id));
+        Check(store.Settings().Theme == "system" && store.SettingsDamaged && store.UnreadableCount == 4);
+        Check(store.Widgets().Count() == 2 && store.UnreadableCount == 4);
+        try
+        { store.PlanRestore(new Backup(1, new(), [bad])); Check(false); }
+        catch (InvalidDataException) { }
+        store.Save(new Options());
+        store.Save(missing, start);
+        Check(!store.SettingsDamaged && !store.SampleDamaged(missing.Id));
+    }
+    finally { folder.Delete(true); }
+});
+Run("preview differentiates conflicts, keeps restricted targets and drops only replaced samples", () =>
+{
+    using var store = new Store(":memory:", new TestOnly());
+    var restricted = w with { Target = w.Target with { AutoEligible = false } };
+    store.Save(restricted, start, new History(w.Id, now, "1", "2", null, null, false));
+    var other = w with { Id = Guid.NewGuid(), Name = "second" };
+    var preview = store.PlanRestore(new Backup(1, new(), [w, other]));
+    Check(preview.Added.Single() == "second" && preview.ReplacedTargets.Length == 0);
+    store.Restore(preview.Backup);
+    Check(store.Widgets().First().DirectOnly && store.Last(w.Id).Last != null);
+    var changed = store.PlanRestore(new Backup(1, new(), [w with { Url = "https://example.test/new" }]));
+    Check(changed.Changed.Length == 1 && changed.ReplacedTargets.Length == 1);
+    store.Restore(changed.Backup);
+    Check(store.Last(w.Id).Last == null && store.History(w.Id).Count == 1 && store.Widgets().Count() == 2);
+});
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)
 {

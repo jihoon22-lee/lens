@@ -31,7 +31,7 @@ internal sealed class App : Application
             app.SessionEnding += (_, _) => shell.Dispose();
             app.DispatcherUnhandledException += (_, e) =>
             {
-                if (e.Exception is IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+                if (e.Exception is IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
                 {
                     e.Handled = true;
                     Ui.Warn(null, "변경을 저장하지 못했습니다. 디스크 여유 공간과 파일 권한을 확인하세요.");

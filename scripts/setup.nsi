@@ -41,6 +41,60 @@ SetCompressorDictSize 16
     Abort
   ${EndIf}
 !macroend
+Var Previous
+Var PreviousBuild
+Var PreviousHost
+Var Existing
+
+; The new package cannot know which files were shipped by an older build.
+; The inventory contains only unchanged payload files, relative to the owned app directory.
+!macro Inventory folder fail
+  InitPluginsDir
+  nsExec::ExecToLog '"$INSTDIR\${folder}\Lens.Native.exe" --installed-files "$PLUGINSDIR\lens-files.lst"'
+  Pop $1
+  StrCmp $1 "0" +2
+  Goto ${fail}
+!macroend
+!macro RemoveOwned folder
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\lens-files.lst" r
+  ${IfNot} ${Errors}
+    ${Do}
+      ClearErrors
+      FileReadUTF16LE $1 $2
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $3 $2 1
+      StrCpy $4 $2 -2 1
+      ${If} $3 == "F"
+        Delete "${folder}\$4"
+      ${ElseIf} $3 == "D"
+        RMDir "${folder}\$4"
+      ${EndIf}
+    ${Loop}
+    FileClose $1
+    RMDir "${folder}"
+  ${EndIf}
+!macroend
+!macro Unregister
+  ReadRegStr $1 HKCU "${NTKEY}" ""
+  ${If} $1 == "$INSTDIR\app\host.json"
+    DeleteRegValue HKCU "${NTKEY}" ""
+    DeleteRegKey /ifempty HKCU "${NTKEY}"
+  ${EndIf}
+  DeleteRegValue HKCU "${UNKEY}" "DisplayName"
+  DeleteRegValue HKCU "${UNKEY}" "DisplayVersion"
+  DeleteRegValue HKCU "${UNKEY}" "Publisher"
+  DeleteRegValue HKCU "${UNKEY}" "InstallLocation"
+  DeleteRegValue HKCU "${UNKEY}" "DisplayIcon"
+  DeleteRegValue HKCU "${UNKEY}" "UninstallString"
+  DeleteRegValue HKCU "${UNKEY}" "NoModify"
+  DeleteRegValue HKCU "${UNKEY}" "NoRepair"
+  DeleteRegValue HKCU "${UNKEY}" "OwnShortcut"
+  DeleteRegKey /ifempty HKCU "${UNKEY}"
+!macroend
+
 Function .onInit
   !insertmacro CheckClosed
   ${IfNot} ${RunningX64}
@@ -68,7 +122,21 @@ Function .onInit
     Abort
   ready:
   IfFileExists "$INSTDIR\incoming\*.*" conflict
-  IfFileExists "$INSTDIR\old\*.*" conflict
+  IfFileExists "$INSTDIR\uninstall.previous" conflict
+  StrCpy $Existing "0"
+  ReadRegStr $PreviousBuild HKCU "${UNKEY}" "DisplayVersion"
+  ReadRegStr $PreviousHost HKCU "${NTKEY}" ""
+  IfFileExists "$INSTDIR\app\.lens-install" installed fresh
+  fresh:
+    StrCmp $PreviousHost "" +2
+    Goto conflict
+    StrCmp $0 "" checked conflict
+  installed:
+    StrCpy $Existing "1"
+    System::Call 'kernel32::GetTickCount() i.r2'
+    StrCpy $Previous "$INSTDIR\preserved-$2"
+    IfFileExists "$Previous\*.*" conflict
+  checked:
 FunctionEnd
 Function un.onInit
   !insertmacro CheckClosed
@@ -82,11 +150,17 @@ Section "lens"
   SetOutPath "$INSTDIR\incoming"
   File /r "payload\*"
   SetOutPath "$INSTDIR"
-  ClearErrors
-  IfFileExists "$INSTDIR\app\.lens-install" 0 switch
-  Rename "$INSTDIR\app" "$INSTDIR\old"
-  IfErrors failed
+  ${If} $Existing == "1"
+    !insertmacro Inventory "incoming" failed
+    ClearErrors
+    Rename "$INSTDIR\app" "$Previous"
+    IfErrors failed
+    IfFileExists "$INSTDIR\uninstall.exe" 0 switch
+    Rename "$INSTDIR\uninstall.exe" "$INSTDIR\uninstall.previous"
+    IfErrors rollback
+  ${EndIf}
   switch:
+  ClearErrors
   Rename "$INSTDIR\incoming" "$INSTDIR\app"
   IfErrors rollback
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -100,43 +174,67 @@ Section "lens"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
-  IfFileExists "$SMPROGRAMS\${SHORTCUT}.lnk" +3 0
+  IfErrors registrationFailed
+  IfFileExists "$SMPROGRAMS\${SHORTCUT}.lnk" registered
   CreateShortcut "$SMPROGRAMS\${SHORTCUT}.lnk" "$INSTDIR\app\Lens.exe"
+  IfErrors registrationFailed
   WriteRegDWORD HKCU "${UNKEY}" "OwnShortcut" 1
-  StrCpy $0 "$INSTDIR\old"
-  !include "remove.nsh"
+  IfErrors 0 registered
+  Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
+  Goto registrationFailed
+  registered:
+  ${If} $Existing == "1"
+    Delete "$INSTDIR\uninstall.previous"
+    !insertmacro RemoveOwned "$Previous"
+  ${EndIf}
   Goto done
+  registrationFailed:
+  ${If} $Existing == "1"
+    WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "$PreviousBuild"
+    ${If} $PreviousHost == ""
+      DeleteRegValue HKCU "${NTKEY}" ""
+      DeleteRegKey /ifempty HKCU "${NTKEY}"
+    ${EndIf}
+  ${Else}
+    !insertmacro Unregister
+  ${EndIf}
   rollbacknew:
+  Delete "$INSTDIR\uninstall.exe"
   Rename "$INSTDIR\app" "$INSTDIR\incoming"
   rollback:
-  IfFileExists "$INSTDIR\old\.lens-install" 0 failed
-  Rename "$INSTDIR\old" "$INSTDIR\app"
+  ${If} $Existing == "1"
+    Rename "$Previous" "$INSTDIR\app"
+    IfFileExists "$INSTDIR\uninstall.previous" 0 failed
+    Rename "$INSTDIR\uninstall.previous" "$INSTDIR\uninstall.exe"
+  ${EndIf}
   failed:
   StrCpy $0 "$INSTDIR\incoming"
   !include "remove.nsh"
+  RMDir "$INSTDIR"
   Abort "설치 파일을 교체하지 못했습니다. 앱을 종료하고 다시 시도하세요."
   done:
+  ClearErrors
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro Inventory "app" invalid
   ReadRegDWORD $1 HKCU "${UNKEY}" "OwnShortcut"
   ${If} $1 == 1
     Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
   ${EndIf}
-  ReadRegStr $1 HKCU "${NTKEY}" ""
-  ${If} $1 == "$INSTDIR\app\host.json"
-    DeleteRegValue HKCU "${NTKEY}" ""
-    DeleteRegKey /ifempty HKCU "${NTKEY}"
-  ${EndIf}
+  !insertmacro Unregister
   !if "${ID}" == "LensWidgets"
     ReadRegStr $1 HKCU "${STARTUP}" "LensDesktopWidgets"
     ${If} $1 == '"$INSTDIR\app\Lens.exe" --tray'
       DeleteRegValue HKCU "${STARTUP}" "LensDesktopWidgets"
     ${EndIf}
   !endif
-  DeleteRegKey HKCU "${UNKEY}"
-  StrCpy $0 "$INSTDIR\app"
-  !include "remove.nsh"
+  !insertmacro RemoveOwned "$INSTDIR\app"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  ClearErrors
+  Goto removed
+  invalid:
+  Abort "설치 파일 목록을 확인할 수 없어 제거하지 않았습니다."
+  removed:
 SectionEnd
