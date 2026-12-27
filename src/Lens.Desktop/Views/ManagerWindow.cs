@@ -54,6 +54,11 @@ internal sealed partial class ManagerWindow : Window
         {
             if (Keyboard.Modifiers != ModifierKeys.Control)
                 return;
+            if (e.Key == Key.Z && Keyboard.FocusedElement is not TextBoxBase && Space.Trash.FirstOrDefault() is { } lastRemoved)
+            {
+                e.Handled = true;
+                RestoreWidget(lastRemoved.Id);
+            }
             if (e.Key == Key.N)
             {
                 e.Handled = true;
@@ -82,6 +87,35 @@ internal sealed partial class ManagerWindow : Window
         confirmation.Child = null;
         confirmation.Visibility = Visibility.Collapsed;
     }
+    void RestoreWidget(Guid id)
+    {
+        Space.UndoDelete(id);
+        Navigate("all");
+    }
+    public void ShowUndo(Widget widget)
+    {
+        Navigate("all");
+        confirmation.Child = Box(Line(Txt(widget.Name + " 위젯을 휴지통으로 옮겼습니다.", 13, "Accent", true),
+            right: Row(Btn("실행 취소", () => RestoreWidget(widget.Id), "Quiet"), Tool("\uE711", "닫기", Dismiss))), "Mint", 10, 10, null);
+        confirmation.Visibility = Visibility.Visible;
+        dismiss.Start();
+    }
+    FrameworkElement TrashPage()
+    {
+        var panel = Col(Txt("복원하면 위젯과 기록, 배치가 돌아옵니다. 영구 삭제한 항목은 복원할 수 없습니다.", 13, "Soft", wrap: true).Marg(bottom: 16));
+        foreach (var w in Space.Trash)
+        {
+            var actions = Row(Btn("복원", () => RestoreWidget(w.Id), "Quiet"), Btn("영구 삭제", () =>
+            {
+                if (!Ask(this, $"‘{w.Name}’ 위젯과 기록을 영구 삭제할까요? 되돌릴 수 없습니다."))
+                    return;
+                Space.Purge(w.Id);
+                Redraw(true);
+            }));
+            panel.Children.Add(Box(Line(Col(Txt(w.Name, 15, "Ink", true), Txt(Workspace.Time(w.RemovedAt) + " 삭제", 12, "Muted")), right: actions)).Marg(bottom: 9));
+        }
+        return Line(Scroll(panel), top: Txt("휴지통", 25, "Ink", true).Marg(bottom: 20));
+    }
     public void ConfirmAdded(Widget w)
     {
         Navigate("all");
@@ -107,6 +141,9 @@ internal sealed partial class ManagerWindow : Window
     public void ShowHistory(Guid? id)
     {
         historyId = id;
+        historyDays = 0;
+        alertsOnly = false;
+        historyLimit = 20;
         Navigate("history");
     }
     void Navigate(string next)
@@ -123,8 +160,9 @@ internal sealed partial class ManagerWindow : Window
         var b = Btn(label, () =>
         {
             if (key == "history")
-                historyId = null;
-            Navigate(key);
+                ShowHistory(null);
+            else
+                Navigate(key);
         }, "Quiet").Marg(bottom: 4);
         b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         b.Height = 40;
@@ -139,8 +177,12 @@ internal sealed partial class ManagerWindow : Window
         var items = Space.Widgets.ToArray();
         nav.Children.Add(NavButton("all", "모든 위젯", "\uE80A", items.Length));
         nav.Children.Add(NavButton("issues", "확인 필요", "\uE7BA", items.Count(w => Space.Last(w.Id).Error != "")));
-        nav.Children.Add(NavButton("paused", "일시정지", "\uE769", items.Count(w => w.Paused)));
+        nav.Children.Add(NavButton("paused", "일시정지", "\uE769", items.Count(Space.Paused)));
         nav.Children.Add(NavButton("history", "변경 기록", "\uE81C", null));
+        if (Space.Trash.Any())
+            nav.Children.Add(NavButton("trash", "휴지통", "\uE74D", Space.Trash.Count()));
+        else if (section == "trash")
+            section = "all";
         var groups = items.Where(w => w.Group != "").GroupBy(w => w.Group).OrderBy(g => g.Key).ToArray();
         if (groups.Length > 0)
         {
@@ -175,6 +217,9 @@ internal sealed partial class ManagerWindow : Window
         page.Children.Clear();
         switch (section)
         {
+            case "trash":
+                page.Children.Add(TrashPage());
+                return;
             case "settings":
                 page.Children.Add(SettingsPage());
                 return;
@@ -206,7 +251,24 @@ internal sealed partial class ManagerWindow : Window
         cards.SizeChanged += (_, e) => { if (e.WidthChanged) SizeCards(); };
         var scroller = Scroll(cards);
         scroller.Padding = new Thickness(0, 0, 1, 0);
-        page.Children.Add(Line(scroller, top: Col(head, line).Marg(bottom: 19)));
+        var header = Col(head, line);
+        if (section.StartsWith("g:"))
+        {
+            var group = section[2..];
+            var actions = new WrapPanel();
+            void ToggleGroup(bool pause)
+            {
+                Space.ToggleGroup(group, pause);
+                Redraw(true);
+            }
+            actions.Children.Add(Btn(Space.Options.HiddenGroups.Contains(group) ? "그룹 표시" : "그룹 숨기기", () => ToggleGroup(false), "Quiet"));
+            actions.Children.Add(Btn(Space.Options.PausedGroups.Contains(group) ? "그룹 재개" : "그룹 일시정지", () => ToggleGroup(true), "Quiet"));
+            var refresh = Btn("그룹 갱신", () => _ = Space.RefreshGroup(group), "Quiet");
+            refresh.IsEnabled = !Space.Options.PausedGroups.Contains(group);
+            actions.Children.Add(refresh);
+            header.Children.Add(actions.Marg(top: 8));
+        }
+        page.Children.Add(Line(scroller, top: header.Marg(bottom: 19)));
         RefreshCards();
     }
     FrameworkElement PeekLabel() => Row(Glyph("\uE7F4", 14).Marg(right: 8),
@@ -228,7 +290,7 @@ internal sealed partial class ManagerWindow : Window
         {
             if (section == "issues" && Space.Last(w.Id).Error == "")
                 continue;
-            if (section == "paused" && !w.Paused)
+            if (section == "paused" && !Space.Paused(w))
                 continue;
             if (section.StartsWith("g:") && section[2..] != w.Group)
                 continue;
@@ -266,6 +328,9 @@ internal sealed partial class ManagerWindow : Window
         body.ClipToBounds = true;
         body.Cursor = Cursors.Hand;
         body.ToolTip = Space.Summary(w);
+        body.Focusable = true;
+        body.Named(w.Name + " 설정 열기");
+        body.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; shell.Edit(id); } };
         body.MouseLeftButtonUp += (_, _) => shell.Edit(id);
         var more = Tool("\uE712", "더 보기", () => { });
         more.Click += (_, _) =>
@@ -291,15 +356,24 @@ internal sealed partial class ManagerWindow : Window
             if (current.Layout.Hidden)
                 shell.ShowWidgets(true);
         });
-        var activity = Col(Badge(Space.Status(w), state.Error != "" || w.Paused));
-        if (!Space.IsBusy(w.Id) && state.Attempted != null && Schedule.Next(w, state) is { } next)
+        show.IsEnabled = !Space.Options.HiddenGroups.Contains(w.Group);
+        var activity = Col(Badge(Space.Status(w), state.Error != "" || Space.Paused(w)));
+        if (!Space.IsBusy(w.Id) && state.Attempted != null && Space.Next(w) is { } next)
             activity.Children.Add(Txt("다음 갱신  " + next.LocalDateTime.ToString("HH:mm"), 11, "Muted").Marg(left: 5, top: 2));
         var bottom = Line(activity,
             right: Row(show, Tool("\uE72C", "갱신", () => shell.Refresh(id)), Tool("\uE713", "위젯 설정", () => shell.Edit(id)))).Marg(top: 7);
         var panel = Col(head, body, bottom);
+        if (Space.Options.HiddenGroups.Contains(w.Group))
+            panel.Children.Add(Txt("그룹 숨김", 11, "Muted"));
+        if (state.Last != null && (state.Error.Length > 0 || Space.Paused(w) || w.DirectOnly))
+            panel.Children.Add(Txt("최근 성공  " + Workspace.Time(state.Last.Time), 11, "Muted").Marg(top: 4));
         if (state.Error != "")
+        {
             panel.Children.Add(Txt(state.Error, 12, "Warning", wrap: true).Marg(top: 6));
-        if (!w.Target.CanRefresh)
+            panel.Children.Add(Row(Btn("원본 확인", () => shell.OpenSource(id), "Quiet"),
+                Btn("다시 선택", () => shell.Browse(w.Url, w, true), "Quiet")));
+        }
+        if (!w.Target.CanRefresh && state.Error == "")
             panel.Children.Add(Btn("자동 갱신을 위해 다시 선택", () => shell.Browse(w.Url, w, true), "Quiet"));
         if (w.Layout.PassThrough)
             panel.Children.Add(Btn("클릭 통과 해제", () => Space.Layout(id, w.Layout with { PassThrough = false }), "Quiet"));
@@ -315,7 +389,7 @@ internal sealed partial class ManagerWindow : Window
         var intro = Txt("자주 보는 부분만 골라\n바탕화면에 놓으세요", 30, "Ink", true);
         intro.LineHeight = 43;
         intro.TextAlignment = TextAlignment.Center;
-        var desc = Txt("페이지를 열고 숫자, 표, 그래프를 고르면 내 PC에서 주기적으로 갱신합니다.", 14, "Soft", wrap: true);
+        var desc = Txt("주소 입력  →  영역 선택  →  미리보기에서 바탕화면에 추가", 14, "Soft", wrap: true);
         desc.TextAlignment = TextAlignment.Center;
         var url = new TextBox { FontSize = 14, MinHeight = 44, Padding = new Thickness(14, 8, 14, 8), BorderThickness = new Thickness(0) };
         url.Named("웹 주소");
@@ -341,6 +415,7 @@ internal sealed partial class ManagerWindow : Window
         form.MaxWidth = 530;
         var example = Btn("예제 페이지에서 만들어 보기", () => shell.Browse(Wire.Demo), "Quiet", "\uE7C3");
         example.HorizontalAlignment = HorizontalAlignment.Center;
+        example.ToolTip = "로그인 없이 숫자, 표, 그래프를 선택해 볼 수 있습니다.";
         var main = Col(Illustration(), intro.Marg(top: 18), desc.Marg(top: 14),
             form.Marg(top: 28), example.Marg(top: 14));
         main.VerticalAlignment = VerticalAlignment.Center;

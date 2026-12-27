@@ -7,14 +7,39 @@ namespace Lens.Desktop.Views;
 
 internal sealed partial class ManagerWindow
 {
+    int historyDays;
+    bool alertsOnly;
+    int historyLimit = 20;
     FrameworkElement HistoryPage()
     {
         var rows = new StackPanel();
-        var history = Space.Store.History(historyId);
-        if (history.Count == 0)
+        var items = Space.Widgets.OrderBy(w => w.Name).ToArray();
+        var target = Choice("기록 위젯", new[] { "모든 위젯" }.Concat(items.Select(w => w.Name)).ToArray(),
+            Array.FindIndex(items, w => w.Id == historyId) + 1).WidthOf(195);
+        int[] days = [0, 1, 7, 30];
+        var period = Choice("기록 기간", ["전체 기간", "최근 24시간", "최근 7일", "최근 30일"], Array.IndexOf(days, historyDays)).WidthOf(135);
+        var alerts = Toggle("알림만", alertsOnly).Named("알림만");
+        void Filter()
+        {
+            historyId = target.SelectedIndex > 0 ? items[target.SelectedIndex - 1].Id : null;
+            historyDays = days[Math.Max(0, period.SelectedIndex)];
+            alertsOnly = alerts.IsChecked == true;
+            historyLimit = 20;
+            Redraw(true);
+        }
+        target.SelectionChanged += (_, _) => Filter();
+        period.SelectionChanged += (_, _) => Filter();
+        alerts.Click += (_, _) => Filter();
+        var filters = new WrapPanel();
+        filters.Children.Add(target.Marg(right: 8, bottom: 6));
+        filters.Children.Add(period.Marg(right: 12, bottom: 6));
+        filters.Children.Add(alerts.Marg(top: 3));
+        var from = historyDays == 0 ? DateTimeOffset.MinValue : DateTimeOffset.UtcNow.AddDays(-historyDays);
+        var history = Space.Store.History(historyId).Where(h => h.Time >= from && (!alertsOnly || h.Alert) && Space.Find(h.WidgetId) != null).ToArray();
+        if (history.Length == 0)
             rows.Children.Add(Box(Col(Txt("아직 기록된 변경이 없습니다.", 16, "Ink", true),
             Txt("처음 읽은 값이 기준이 됩니다. 이후에 내용이 달라지면 여기에 기록됩니다.", 13, "Muted", wrap: true).Marg(top: 8)), pad: 22));
-        foreach (var entry in history)
+        foreach (var entry in history.Take(historyLimit))
         {
             var widget = Space.Find(entry.WidgetId);
             if (widget == null)
@@ -42,19 +67,27 @@ internal sealed partial class ManagerWindow
             comparer.Children.Add(Side("변경 후", entry.After, entry.AfterPreview).Marg(left: 5));
             var view = Btn("원본 위치 열기", () => shell.OpenSource(widget.Id), "Quiet", "\uE8A7");
             view.HorizontalAlignment = HorizontalAlignment.Right;
-            rows.Children.Add(Box(Col(head, comparer.Marg(top: 12, bottom: 4), view)).Marg(0, 0, 10, 12));
+            var info = Col(head);
+            if (entry.Summary.Length > 0)
+                info.Children.Add(Txt(entry.Summary, 13, "Accent", true, true).Marg(top: 7));
+            if (entry.AlertedAt != null && entry.AlertedAt != entry.Time)
+                info.Children.Add(Txt("연속 확인 알림   " + Workspace.Time(entry.AlertedAt), 12, "Soft").Marg(top: 6));
+            rows.Children.Add(Box(Col(info, comparer.Marg(top: 12, bottom: 4), view)).Marg(0, 0, 10, 12));
         }
-        var actions = Row(Btn("전체 기록", () => ShowHistory(null), "Quiet"));
-        if (history.Count > 0)
+        if (history.Length > historyLimit)
+            rows.Children.Add(Btn("기록 더 보기", () => { historyLimit += 20; Redraw(true); }, "Quiet"));
+        var actions = Row(Btn("필터 초기화", () => ShowHistory(null), "Quiet"));
+        if (history.Length > 0)
             actions.Children.Add(Btn("모든 기록 지우기", () =>
             {
-                if (!Ask(this, "모든 위젯의 변경 기록을 삭제할까요? 위젯과 최근 값은 유지됩니다."))
+                if (!Ask(this, "사용 중인 모든 위젯의 변경 기록을 삭제할까요? 위젯과 최근 값은 유지됩니다."))
                     return;
-                Space.Store.ClearHistory();
+                Space.Store.ClearHistory(Space.Widgets.Select(w => w.Id));
                 Redraw(true);
             }));
         var title = historyId is { } id ? Space.Find(id)?.Name + " · 변경 기록" : "변경 기록";
-        return Line(Scroll(rows), top: Line(Txt(title, 23, "Ink", true), right: actions).Marg(bottom: 20));
+        return Line(Scroll(rows), top: Col(Line(Txt(title, 23, "Ink", true), right: actions).Marg(bottom: 14), filters,
+            Txt($"최근 {(historyId.HasValue ? 50 : 100)}건에서 {history.Length}건 표시", 12, "Muted").Marg(top: 3, bottom: 12)));
     }
 
     FrameworkElement SettingsPage()
@@ -82,7 +115,7 @@ internal sealed partial class ManagerWindow
             {
                 if (startup.IsChecked != Win.Startup)
                     Win.SetStartup(startup.IsChecked == true);
-                Space.Configure(new Options
+                Space.Configure(options with
                 {
                     Theme = new[] { "system", "light", "dark" }[theme.SelectedIndex],
                     Quiet = quiet.IsChecked == true,

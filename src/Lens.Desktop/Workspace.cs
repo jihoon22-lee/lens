@@ -10,6 +10,7 @@ internal sealed class Workspace : IDisposable
     public readonly Renderer Renderer;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Dictionary<Guid, Widget> widgets = [];
+    readonly Dictionary<Guid, Widget> trash = [];
     readonly Dictionary<Guid, Observation> observations = [];
     readonly Dictionary<Guid, long> versions = [];
     readonly HashSet<Guid> busy = [];
@@ -18,7 +19,7 @@ internal sealed class Workspace : IDisposable
     DateTimeOffset lastTick = DateTimeOffset.MinValue;
     public Options Options { get; private set; }
     public event Action<Guid>? Changed;
-    public event Action<Widget, History>? Notify;
+    public event Action<Widget, string>? Notify;
     public event Action? SettingsChanged;
     bool closed;
     public Workspace(string folder)
@@ -30,8 +31,14 @@ internal sealed class Workspace : IDisposable
         foreach (var widget in Store.Widgets())
         {
             widget.Check();
+            if (widget.RemovedAt != null)
+            {
+                trash.Add(widget.Id, widget);
+                continue;
+            }
             widgets.Add(widget.Id, widget);
-            observations.Add(widget.Id, Store.Last(widget.Id));
+            var loaded = Store.Last(widget.Id);
+            observations.Add(widget.Id, Paused(widget) ? loaded with { Pending = null } : loaded);
         }
         timer.Tick += (_, _) => Tick();
     }
@@ -44,6 +51,32 @@ internal sealed class Workspace : IDisposable
     public Widget? Find(Guid id) => widgets.GetValueOrDefault(id);
     public Observation Last(Guid id) => observations.GetValueOrDefault(id) ?? new();
     public bool IsBusy(Guid id) => busy.Contains(id);
+    public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
+    public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
+    public DateTimeOffset? Next(Widget w) => Paused(w) ? null : Schedule.Next(w, Last(w.Id));
+    public Task RefreshGroup(string group) => Refresh(widgets.Values.Where(w => w.Group == group && !Paused(w)));
+    public void ToggleGroup(string group, bool pause)
+    {
+        if (group.Length == 0)
+            return;
+        var options = Options;
+        var groups = pause ? options.PausedGroups : options.HiddenGroups;
+        var selected = groups.Contains(group);
+        var updated = selected ? groups.Where(x => x != group).ToArray() : groups.Append(group).ToArray();
+        var next = pause ? options with { PausedGroups = updated } : options with { HiddenGroups = updated };
+        Store.Save(next);
+        Options = next;
+        foreach (var w in widgets.Values.Where(w => w.Group == group).ToArray())
+        {
+            if (pause)
+            {
+                Invalidate(w.Id);
+                observations[w.Id] = Last(w.Id) with { Pending = null };
+            }
+            Changed?.Invoke(w.Id);
+        }
+        PlanNextTick();
+    }
     public void Configure(Options next)
     {
         Store.Save(next);
@@ -56,9 +89,9 @@ internal sealed class Workspace : IDisposable
         if (pending.Remove(id, out var source) && !pending.ContainsValue(source))
             source.Cancel();
     }
-    void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true)
+    void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true, DateTimeOffset? confirmSince = null)
     {
-        Store.Save(w, observation, history);
+        Store.Save(w, observation, history, confirmSince);
         if (invalidate)
             Invalidate(w.Id);
         widgets[w.Id] = w;
@@ -70,19 +103,22 @@ internal sealed class Workspace : IDisposable
     }
     public void AddOrEdit(Widget w, Snapshot? initial = null, bool reset = false)
     {
+        if (trash.ContainsKey(w.Id))
+            throw new InvalidDataException("휴지통에서 위젯을 먼저 복원하세요.");
         var old = Last(w.Id);
         // A user editing a rule never receives an alert just for saving.
         if (initial == null)
         {
             if (Find(w.Id) is { } saved && !saved.Target.CanRefresh)
                 w = w with { Target = saved.Target, ManualOnly = true };
-            Set(w);
+            var changedRule = Find(w.Id)?.Rule != w.Rule;
+            Set(w, old.Last != null && (changedRule || Paused(w)) ? old with { Pending = null, LastAlert = changedRule ? null : old.LastAlert } : null);
             return;
         }
         var result = Comparison.Observe(w, old, initial, Options, reset);
-        Set(w, result.Observation, result.Change);
-        if (result.Notify && result.Change != null)
-            Notify?.Invoke(w, result.Change);
+        Set(w, result.Observation, result.Change, confirmSince: result.ConfirmSince);
+        if (result.Notify)
+            Notify?.Invoke(w, Comparison.Describe(w, initial.Reading));
     }
     public void Layout(Guid id, Position position)
     {
@@ -92,12 +128,39 @@ internal sealed class Workspace : IDisposable
                 Layout = position
             }, invalidate: false);
     }
+    public IEnumerable<Widget> Trash => trash.Values.OrderByDescending(w => w.RemovedAt);
     public void Delete(Guid id)
     {
-        Store.Delete(id);
+        if (Find(id) is not { } original)
+            return;
+        var removed = original with { RemovedAt = DateTimeOffset.UtcNow };
+        Store.Save(removed);
+        trash.Add(id, removed);
         widgets.Remove(id);
         observations.Remove(id);
         Invalidate(id);
+        Changed?.Invoke(id);
+    }
+    public void UndoDelete(Guid id)
+    {
+        if (!trash.TryGetValue(id, out var removed))
+            return;
+        var restored = removed with { RemovedAt = null };
+        var previous = Store.Last(id) with { Pending = null };
+        Store.Save(restored, previous);
+        trash.Remove(id);
+        widgets.Add(id, restored);
+        observations[id] = previous;
+        Invalidate(id);
+        PlanNextTick();
+        Changed?.Invoke(id);
+    }
+    public void Purge(Guid id)
+    {
+        if (!trash.ContainsKey(id))
+            return;
+        Store.Delete(id);
+        trash.Remove(id);
         Changed?.Invoke(id);
     }
     public Guid Duplicate(Widget w)
@@ -114,7 +177,7 @@ internal sealed class Workspace : IDisposable
                 PassThrough = false
             }
         };
-        Set(copy, Last(w.Id));
+        Set(copy, Last(w.Id) with { Pending = null, LastAlert = null });
         return copy.Id;
     }
     public void Restore(Backup backup)
@@ -124,6 +187,7 @@ internal sealed class Workspace : IDisposable
         foreach (var w in backup.Widgets)
         {
             Invalidate(w.Id);
+            trash.Remove(w.Id);
             widgets[w.Id] = w;
             observations[w.Id] = Store.Last(w.Id);
             Changed?.Invoke(w.Id);
@@ -139,7 +203,7 @@ internal sealed class Workspace : IDisposable
         // cycle. Wake near the first due time and keep widgets on a page together.
         var now = DateTimeOffset.UtcNow;
         var next = widgets.Values.Where(w => !busy.Contains(w.Id))
-            .Select(w => Schedule.Next(w, Last(w.Id))).Min();
+            .Select(w => Next(w)).Min();
         var delay = next == null ? 10000 : Math.Clamp(Math.Ceiling((next.Value - now).TotalMilliseconds), 200, 10000);
         timer.Interval = TimeSpan.FromMilliseconds(delay);
     }
@@ -153,7 +217,7 @@ internal sealed class Workspace : IDisposable
             foreach (var w in widgets.Values.ToArray())
             {
                 var state = Last(w.Id);
-                var recovered = Schedule.AfterInterruption(w, state, now);
+                var recovered = Paused(w) ? state : Schedule.AfterInterruption(w, state, now);
                 if (recovered != state)
                 {
                     observations[w.Id] = recovered;
@@ -162,14 +226,14 @@ internal sealed class Workspace : IDisposable
             }
         }
         lastTick = now;
-        _ = Refresh(widgets.Values.Where(w => Schedule.Next(w, Last(w.Id)) <= now));
+        _ = Refresh(widgets.Values.Where(w => Next(w) <= now));
         PlanNextTick();
     }
     public void Resume()
     {
         if (closed)
             return;
-        var available = widgets.Values.Where(w => !w.DirectOnly && !w.Paused).ToArray();
+        var available = widgets.Values.Where(w => !w.DirectOnly && !Paused(w)).ToArray();
         var now = DateTimeOffset.UtcNow;
         lastTick = now;
         foreach (var w in available)
@@ -184,7 +248,7 @@ internal sealed class Workspace : IDisposable
         PlanNextTick();
     }
     public Task RefreshOne(Widget w) => Find(w.Id) is { } latest ? Refresh([latest]) : Task.CompletedTask;
-    public Task RefreshVisible() => Refresh(widgets.Values.Where(w => !w.Paused));
+    public Task RefreshVisible() => Refresh(widgets.Values.Where(w => !Paused(w)));
     Task Refresh(IEnumerable<Widget> items)
     {
         var due = items.Where(w => !w.DirectOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
@@ -230,6 +294,7 @@ internal sealed class Workspace : IDisposable
                     updates[id] = new(state with
                     {
                         Attempted = completed,
+                        Pending = null,
                         Error = result.Error,
                         NetworkFailures = result.Transient ? Math.Min(3, state.NetworkFailures + 1) : 0
                     }, null, false);
@@ -239,8 +304,8 @@ internal sealed class Workspace : IDisposable
             foreach (var id in saved)
                 observations[id] = updates[id].Observation;
             foreach (var id in saved)
-                if (updates[id] is { Notify: true, Change: { } change } && Current(id))
-                    Notify?.Invoke(widgets[id], change);
+                if (updates[id].Notify && Current(id) && Last(id).Last is { } good)
+                    Notify?.Invoke(widgets[id], Comparison.Describe(widgets[id], good.Reading));
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
@@ -259,7 +324,7 @@ internal sealed class Workspace : IDisposable
             }
             if (!closed && retryAfterResume.Count > 0)
                 _ = Refresh(batch.Where(w => retryAfterResume.Remove(w.Id))
-                    .Select(w => Find(w.Id)).OfType<Widget>().Where(w => !w.Paused));
+                    .Select(w => Find(w.Id)).OfType<Widget>().Where(w => !Paused(w)));
             PlanNextTick();
         }
     }
@@ -271,8 +336,8 @@ internal sealed class Workspace : IDisposable
             return "갱신 중…";
         if (!w.Target.CanRefresh)
             return "직접 갱신 전용";
-        if (w.Paused)
-            return "일시정지";
+        if (Paused(w))
+            return w.Paused ? "일시정지" : "그룹 일시정지";
         if (state.Error.Length > 0)
             return "확인 필요";
         if (w.DirectOnly)
@@ -282,7 +347,7 @@ internal sealed class Workspace : IDisposable
     public string Summary(Widget w)
     {
         var state = Last(w.Id);
-        var next = Schedule.Next(w, state);
+        var next = Next(w);
         List<string> rows = [w.Name, new Uri(w.Url).Host, "최근 성공   " + Time(state.Last?.Time)];
         if (next != null)
             rows.Add("다음 갱신   " + (state.Attempted != null ? Time(next) : "곧"));

@@ -141,7 +141,7 @@ internal sealed class WidgetWindow : Window
 
     public void Reveal(bool show, bool peek = false)
     {
-        if (!show || Space.Find(id)?.Layout.Hidden != false)
+        if (!show || Space.Find(id) is not { } widget || Space.Hidden(widget))
         {
             if (IsVisible)
                 Hide();
@@ -199,7 +199,7 @@ internal sealed class WidgetWindow : Window
             config = w;
         }
         var active = Space.IsBusy(id);
-        note.Text = active ? "갱신 중…" : w.Paused ? "일시정지" : state.Error != "" ?
+        note.Text = active ? "갱신 중…" : Space.Paused(w) ? "일시정지" : state.Error != "" ?
             state.Last == null ? "확인 필요" : "이전 내용 · " + Workspace.Time(state.Last.Time) :
             w.DirectOnly ? "직접 갱신 · " + Workspace.Time(state.Last?.Time) : "";
         layers.Children[1].Visibility = note.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

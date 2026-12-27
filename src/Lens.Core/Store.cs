@@ -76,7 +76,8 @@ public sealed class Store : IDisposable
 
     void WriteOptions(Options options, SqliteTransaction? tx)
     {
-        if (options.Theme is not ("light" or "dark" or "system"))
+        if (options.Theme is not ("light" or "dark" or "system") || options.PausedGroups == null || options.HiddenGroups == null ||
+            options.HiddenGroups.Concat(options.PausedGroups).Any(group => group is not { Length: > 0 and <= 60 }))
             throw new InvalidDataException("테마를 확인하세요.");
         Write("INSERT OR REPLACE INTO settings VALUES(1,$data)", tx, null, Encode(options));
     }
@@ -86,7 +87,7 @@ public sealed class Store : IDisposable
         w.Check();
         Write("INSERT INTO widgets VALUES($id,$data) ON CONFLICT(id) DO UPDATE SET config=excluded.config", tx, w.Id, Encode(w));
     }
-    public void Save(Widget widget, Observation? sample = null, History? change = null)
+    public void Save(Widget widget, Observation? sample = null, History? change = null, DateTimeOffset? confirmSince = null)
     {
         using var tx = db.BeginTransaction();
         SaveConfig(widget, tx);
@@ -98,9 +99,24 @@ public sealed class Store : IDisposable
                 throw new InvalidDataException();
             Append(tx, widget.Id, Encode(change));
         }
+        if (confirmSince.HasValue && sample?.LastAlert is { } stamp)
+            Confirm(tx, widget.Id, confirmSince.Value, stamp);
         tx.Commit();
-        if (change != null)
+        if (change != null || confirmSince.HasValue)
             HistoryRevision++;
+    }
+    // A delayed confirmation belongs to a real change. Never insert a second
+    // history row for an unchanged value, or recreate history the user cleared.
+    void Confirm(SqliteTransaction tx, Guid id, DateTimeOffset since, DateTimeOffset stamp)
+    {
+        using var cmd = Command("SELECT data FROM history WHERE id=$id ORDER BY seq DESC LIMIT 1", tx, id, null);
+        if (cmd.ExecuteScalar() is not byte[] data)
+            return;
+        var latest = Decode<History>(data);
+        if (latest.Time < since || latest.Alert)
+            return;
+        Write("UPDATE history SET data=$data WHERE seq=(SELECT MAX(seq) FROM history WHERE id=$id)", tx, id,
+            Encode(latest with { Alert = true, AlertedAt = stamp }));
     }
     void Append(SqliteTransaction tx, Guid id, byte[] change)
     {
@@ -130,16 +146,25 @@ public sealed class Store : IDisposable
             Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, item.id, item.sample);
             if (item.change != null)
                 Append(tx, item.id, item.change);
+            else if (updates[item.id] is { ConfirmSince: { } since, Observation.LastAlert: { } stamp })
+                Confirm(tx, item.id, since, stamp);
         }
         tx.Commit();
-        if (valid.Any(x => x.change != null))
+        if (valid.Any(x => x.change != null || updates[x.id].ConfirmSince != null))
             HistoryRevision++;
         return valid.Select(item => item.id).ToArray();
     }
 
     public void Delete(Guid id) { Write("DELETE FROM widgets WHERE id=$id", null, id); HistoryRevision++; }
-    public void ClearHistory() { Write("DELETE FROM history", null); HistoryRevision++; }
-    public byte[] Export() => Encode(new Backup(1, Settings(), Widgets().ToArray()));
+    public void ClearHistory(IEnumerable<Guid> ids)
+    {
+        using var tx = db.BeginTransaction();
+        foreach (var id in ids)
+            Write("DELETE FROM history WHERE id=$id", tx, id);
+        tx.Commit();
+        HistoryRevision++;
+    }
+    public byte[] Export() => Encode(new Backup(1, Settings(), Widgets().Where(w => w.RemovedAt == null).ToArray()));
     public Backup PreviewBackup(byte[] bytes)
     {
         if (bytes.Length > 16 * 1024 * 1024)

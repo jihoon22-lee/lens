@@ -257,8 +257,11 @@ internal sealed class Shell : IDisposable
         Add("위젯 삭제…", () =>
         {
             Manage();
-            if (Ask(manager, "‘" + w.Name + "’ 위젯과 이 위젯의 변경 기록을 삭제할까요?"))
+            if (Ask(manager, "‘" + w.Name + "’ 위젯을 휴지통으로 옮길까요? 갱신이 중단되고 기록과 배치는 보존됩니다."))
+            {
                 Space.Delete(w.Id);
+                manager.ShowUndo(w);
+            }
         });
         return menu;
     }
@@ -272,14 +275,14 @@ internal sealed class Shell : IDisposable
         }
         return 0;
     }
-    void AlertUser(Widget widget, History change)
+    void AlertUser(Widget widget, string after)
     {
         if (tray == null)
             return;
         lastAlert = widget.Id;
         tray.BalloonTipTitle = "lens · " + widget.Name[..Math.Min(54, widget.Name.Length)];
-        tray.BalloonTipText = widget.Target.Kind == "area" ? "관심 영역이 달라졌습니다." : change.After.Length == 0 ?
-            "표시 내용이 바뀌었습니다." : change.After[..Math.Min(change.After.Length, 158)];
+        tray.BalloonTipText = widget.Target.Kind == "area" ? "관심 영역이 달라졌습니다." : after.Length == 0 ?
+            "표시 내용이 바뀌었습니다." : after[..Math.Min(after.Length, 158)];
         tray.ShowBalloonTip(4500);
     }
     void DisplayChanged(object? sender, EventArgs e) => Application.Current?.Dispatcher.BeginInvoke(Relocate);

@@ -356,6 +356,47 @@ Run("delayed preparation cannot resurrect deleted widgets or undo layout", () =>
     Check(committed.Single() == w.Id && store.Widgets().Single().Layout.X == 250);
     Check(store.Last(other).Last == null && store.Last(w.Id).Last?.Reading.Text == first.Reading.Text);
 });
+Run("confirm on consecutive samples without inventing a change or replaying a suppressed alert", () =>
+{
+    var item = w with { Rule = new(AlertType.AtLeast, "5", Consecutive: 2, CooldownMinutes: 10) };
+    var baseline = new Observation { Last = Value("1") };
+    Assessment Step(Observation previous, int minute, string text, Options? options = null) =>
+        Comparison.Observe(item, previous, Value(text) with { Time = now.AddMinutes(minute) }, options ?? new());
+    var firstHit = Step(baseline, 1, "5");
+    Check(!firstHit.Notify && firstHit.Change!.Summary.Contains("+4"));
+    var confirmed = Step(firstHit.Observation, 2, "5");
+    Check(confirmed.Notify && confirmed.Change == null && confirmed.ConfirmSince == now.AddMinutes(1));
+    using var store = new Store(":memory:", new TestOnly());
+    store.Save(item, firstHit.Observation, firstHit.Change);
+    store.SaveReadings(new Dictionary<Guid, Assessment> { [item.Id] = confirmed }, _ => true).GetAwaiter().GetResult();
+    var history = store.History().Single();
+    Check(history.Alert && history.Time == now.AddMinutes(1) && history.AlertedAt == now.AddMinutes(2));
+    var exit = Step(confirmed.Observation, 3, "4");
+    var tooSoon = Step(exit.Observation, 4, "8");
+    Check(!tooSoon.Notify && tooSoon.Change != null && !Step(tooSoon.Observation, 12, "8").Notify);
+    var later = Step(Step(tooSoon.Observation, 14, "4").Observation, 15, "5");
+    Check(Step(later.Observation, 16, "7").Notify);
+    Check(!Step(later.Observation with { Error = "offline" }, 16, "7").Notify);
+    var quiet = Step(firstHit.Observation, 2, "5", new Options { Quiet = true, QuietFrom = new(0, 0), QuietUntil = new(0, 0) });
+    Check(!quiet.Notify && !Step(quiet.Observation, 3, "5").Notify);
+    var missed = Schedule.AfterInterruption(item, firstHit.Observation, now.AddHours(2));
+    Check(!Step(missed, 121, "5").Notify);
+});
+Run("new rows must persist and differences distinguish changed, added and removed rows", () =>
+{
+    var table = w with { Rule = new(AlertType.NewRow, Consecutive: 2), Target = w.Target with { Kind = "list" } };
+    var baseline = new Observation { Last = Value("", "list", [["a", "5"], ["b", "3"]]) };
+    var sample = Value("", "list", [["c", "4"], ["a", "7"]]);
+    var hit = Comparison.Observe(table, baseline, sample, new());
+    Check(!hit.Notify && hit.Change!.Summary == "표시 범위  ·  추가 1  ·  삭제 1  ·  수정 1");
+    Check(Comparison.Observe(table, hit.Observation, sample, new()).Notify);
+    Check(!Comparison.Observe(table, hit.Observation, Value("", "list", [["a", "7"]]), new()).Notify);
+});
+Run("legacy rules keep immediate alerts and no cooldown", () =>
+{
+    var rule = JsonSerializer.Deserialize<Alert>("""{"mode":1,"term":""}""", Wire.Json);
+    Check(rule == new Alert(AlertType.Change));
+});
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)
 {

@@ -111,10 +111,13 @@ public enum AlertType
 {
     None, Change, Appears, Disappears, AtMost, AtLeast, NewRow
 }
-public sealed record Alert(AlertType Mode = AlertType.None, string Term = "");
+public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0);
+public sealed record AlertProgress(Alert Rule, int Hits, DateTimeOffset Since, string[] NewKeys);
 public sealed record Options
 {
     public string Theme { get; init; } = "system";
+    public string[] PausedGroups { get; init; } = [];
+    public string[] HiddenGroups { get; init; } = [];
     public bool Quiet { get; init; }
     public TimeOnly QuietFrom { get; init; } = new(22, 0);
     public TimeOnly QuietUntil { get; init; } = new(8, 0);
@@ -150,6 +153,7 @@ public sealed record Widget
     [JsonIgnore]
     public bool DirectOnly => ManualOnly || !Target.CanRefresh;
     public bool Paused { get; init; }
+    public DateTimeOffset? RemovedAt { get; init; }
     public bool Compact { get; init; }
     public int[] Columns { get; init; } = [];
     public string[] RowKeys { get; init; } = [];
@@ -164,7 +168,7 @@ public sealed record Widget
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
             Columns.Any(x => x < 0 || x >= 30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
-            Rule.Term is not { Length: <= 128 } ||
+            Rule.Term is not { Length: <= 128 } || Rule.Consecutive is < 1 or > 10 || Rule.CooldownMinutes is < 0 or > 1440 ||
             (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
             || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
             || Layout is not
@@ -185,8 +189,14 @@ public sealed record Observation
     public DateTimeOffset? MissedFrom { get; init; }
     public DateTimeOffset? MissedUntil { get; init; }
     public string[] Added { get; init; } = [];
+    public AlertProgress? Pending { get; init; }
+    public DateTimeOffset? LastAlert { get; init; }
     public decimal[] Trend { get; init; } = [];
 }
 public sealed record History(Guid WidgetId, DateTimeOffset Time, string Before, string After,
-    byte[]? BeforePreview, byte[]? AfterPreview, bool Alert);
-public sealed record Assessment(Observation Observation, History? Change, bool Notify);
+    byte[]? BeforePreview, byte[]? AfterPreview, bool Alert)
+{
+    public string Summary { get; init; } = "";
+    public DateTimeOffset? AlertedAt { get; init; }
+}
+public sealed record Assessment(Observation Observation, History? Change, bool Notify, DateTimeOffset? ConfirmSince = null);
