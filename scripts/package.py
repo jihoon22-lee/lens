@@ -27,6 +27,24 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def extension_zip(extension, archive, *, store=False):
+    manifest = json.loads((extension / "manifest.json").read_text(encoding="utf-8"))
+    if store:
+        # The Web Store assigns its own extension ID when the publisher creates a draft.
+        manifest.pop("key")
+    files = {"worker.js", "extension.js", *(f"icon{size}.png" for size in (16, 32, 48, 128))}
+    if {p.name for p in extension.iterdir()} != files | {"manifest.json"}:
+        raise SystemExit("Unexpected files in the extension")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        for name in sorted(files):
+            bundle.write(extension / name, name)
+    with zipfile.ZipFile(archive) as z:
+        if z.testzip() or json.loads(z.read("manifest.json")) != manifest:
+            raise SystemExit("Invalid extension")
+    return archive
+
+
 def copy_licenses(target):
     shutil.copytree(ROOT / "licenses", target / "licenses")
     for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"]:
@@ -126,15 +144,12 @@ def main():
             files={f.relative_to(payload).as_posix():sha(f) for f in sorted(payload.rglob("*")) if f.is_file()}),indent=2))
         setup = result / f"lens-{build}-win-x64-setup.exe"
         shutil.copy2(installer(root, payload, build, args.qa),setup)
-        archive = result / f"lens-{build}-chrome.zip"
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-            for path in sorted(extension.rglob("*")):
-                if path.is_file():
-                    bundle.write(path,path.relative_to(extension))
-        with zipfile.ZipFile(archive) as z:
-            if z.testzip() or "manifest.json" not in z.namelist():
-                raise SystemExit("Invalid extension")
-        (result / "SHA256SUMS").write_text("".join(f"{sha(f)}  {f.name}\n" for f in [setup,archive]),newline="\n")
+        archive = extension_zip(extension, result / f"lens-{build}-chrome.zip")
+        products = [setup, archive]
+        if not args.qa:
+            products.append(extension_zip(extension, result / f"lens-{build}-webstore.zip", store=True))
+        (result / "SHA256SUMS").write_text("".join(f"{sha(f)}  {f.name}\n" for f in products),
+                                          encoding="ascii", newline="\n")
         print(result)
 
 
