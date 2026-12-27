@@ -12,13 +12,24 @@ using Lens.Core;
 internal static class Program
 {
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
-            try { await Test(); Console.WriteLine("PASS"); app.Shutdown(0); }
+            try {
+                switch(args)
+                {
+                    case ["--profile-write"]:await FieldTest.ProfileCheck(true);break;
+                    case ["--profile-read"]:await FieldTest.ProfileCheck(false);break;
+                    case ["--sites"]:await FieldTest.Sites();break;
+                    case ["--soak",var count]:await FieldTest.Soak(int.Parse(count));break;
+                    case []:await Test();break;
+                    default:throw new ArgumentException("Unknown check");
+                }
+                Console.WriteLine("PASS"); app.Shutdown(0);
+            }
             catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
         };
         return app.Run();

@@ -32,7 +32,7 @@ def copy_licenses(target):
     for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"]:
         shutil.copy2(ROOT / name, target)
     package_dir = Path(os.environ.get("NUGET_PACKAGES", Path.home() / ".nuget/packages"))
-    desktop = json.loads((ROOT / "src/Lens.Desktop/obj/project.assets.json").read_text())
+    desktop = json.loads((ROOT / "src/Lens.Desktop/obj/project.assets.json").read_text(encoding="utf-8"))
     items = {
         "microsoft.web.webview2": ["LICENSE.txt", "NOTICE.txt"],
         "microsoft.windowsdesktop.app.runtime.win-x64": ["LICENSE"],
@@ -42,7 +42,7 @@ def copy_licenses(target):
         if name == "microsoft.web.webview2":
             version = next(key.split("/")[1] for key in desktop["libraries"] if key.lower().startswith(name + "/"))
         else:
-            version = next(x["version"] for x in json.loads((target / "Lens.runtimeconfig.json").read_text())
+            version = next(x["version"] for x in json.loads((target / "Lens.runtimeconfig.json").read_text(encoding="utf-8"))
                            ["runtimeOptions"]["includedFrameworks"] if x["name"].lower() == name.removesuffix(".runtime.win-x64"))
         for f in names:
             shutil.copy2(package_dir / name / version / f, target / "licenses" / f"{name}-{f}")
@@ -100,11 +100,11 @@ def main():
         copy_licenses(payload)
         extension = payload / "extension"
         shutil.copytree(ROOT / "web/dist/extension", extension)
-        manifest = json.loads((extension / "manifest.json").read_text())
+        manifest = json.loads((extension / "manifest.json").read_text(encoding="utf-8"))
         digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()
         extid = "".join(chr(ord("a") + int(n,16)) for n in digest[:32])
         origin = f"chrome-extension://{extid}/"
-        if origin not in (ROOT / "src/Lens.Host/Program.cs").read_text():
+        if origin not in (ROOT / "src/Lens.Host/Program.cs").read_text(encoding="utf-8"):
             raise SystemExit("Extension identity mismatch")
         host = dict(name="io.github.lens.widgets", description="lens desktop widget picker",
                     path="Lens.Native.exe", type="stdio", allowed_origins=[origin])
