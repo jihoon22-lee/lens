@@ -104,11 +104,23 @@ internal static class UiTest
             board.ScheduleRefresh();
             await Task.Delay(300);
             await Shot(board, "board");
+            FirstRun.Click(board, "도서관");
+            FirstRun.Click(board, "그룹 일시정지");
+            if (!space.Paused(first))
+                throw new Exception("Group button did not pause");
+            await Shot(board, "group");
+            FirstRun.Click(board, "그룹 재개");
+            FirstRun.Click(board, "모든 위젯");
             FirstRun.Click(board, "설정");
             await Shot(board, "settings");
             FirstRun.Click(board, "모든 위젯");
             board.ShowHistory(null);
             await Shot(board, "history");
+            var pickers = FirstRun.Elements<ComboBox>(board).ToArray();
+            if (pickers.Length != 2)
+                throw new Exception("missing history filters");
+            pickers[1].SelectedIndex = 2;
+            FirstRun.Click(board, "필터 초기화");
             space.Configure(new Options { Theme = "dark" });
             board.Hide();
             board.Show();
@@ -119,11 +131,42 @@ internal static class UiTest
             if (backup.Widgets.Length != 4)
                 throw new Exception("DPAPI backup");
             await FirstRun.Run(shell);
+            VerifyGroupsAndTrash(space, first, meeting);
             board.Destroy();
             Console.WriteLine("WPF library, edit, history, dark theme, DPAPI backup OK");
         }
         finally { await Cleanup(dir); }
     }
+    static void VerifyGroupsAndTrash(Workspace space, Widget first, Widget meeting)
+    {
+        space.AddOrEdit(first with { Paused = true });
+        space.ToggleGroup(first.Group, true);
+        if (space.Next(meeting) != null || !space.Paused(meeting))
+            throw new Exception("group pause ignored");
+        space.ToggleGroup(first.Group, true);
+        if (!space.Paused(space.Find(first.Id)!) || space.Paused(meeting))
+            throw new Exception("group resume changed individual pause");
+        space.ToggleGroup(first.Group, false);
+        space.ToggleGroup(first.Group, false);
+        if (!space.Hidden(first) || space.Options.HiddenGroups.Contains(first.Group))
+            throw new Exception("group show overwrote individual visibility");
+        var count = space.Store.History(first.Id).Count;
+        var last = space.Last(first.Id).Last!.Reading.Text;
+        space.Delete(first.Id);
+        if (space.Find(first.Id) != null || !space.Trash.Any(w => w.Id == first.Id) ||
+            space.Store.PreviewBackup(space.Store.Export()).Widgets.Any(w => w.Id == first.Id))
+            throw new Exception("trashed widget still active");
+        space.UndoDelete(first.Id);
+        if (space.Find(first.Id)?.Layout != first.Layout || space.Store.History(first.Id).Count != count ||
+            space.Last(first.Id).Last?.Reading.Text != last)
+            throw new Exception("deleted widget was not restored intact");
+        space.Delete(first.Id);
+        space.Purge(first.Id);
+        if (space.Store.History(first.Id).Count != 0 || space.Trash.Any(w => w.Id == first.Id))
+            throw new Exception("permanent removal failed");
+        Console.WriteLine("Group visibility, pause, undo and permanent removal OK");
+    }
+
     static async Task Cleanup(string dir)
     {
         // The WebView2 subprocess releases the temporary profile asynchronously.

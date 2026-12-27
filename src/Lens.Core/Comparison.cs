@@ -132,11 +132,62 @@ public static partial class Comparison
             MissedFrom = previous.MissedFrom,
             MissedUntil = previous.MissedUntil
         };
+        var rule = w.Rule;
+        var lastAlert = reset ? null : previous.LastAlert;
+        var blocked = options.IsQuiet(TimeOnly.FromDateTime(sample.Time.LocalDateTime)) ||
+            lastAlert.HasValue && sample.Time - lastAlert.Value < TimeSpan.FromMinutes(rule.CooldownMinutes);
+        AlertProgress? pending = null;
+        if (last != null && !blocked && rule.Mode != AlertType.None)
+        {
+            if (previous.Error.Length == 0 && previous.Pending is { } active && active.Rule == rule &&
+                StillMatches(active, w, sample.Reading, newText, changed))
+                pending = active with
+                {
+                    Hits = active.Hits + 1,
+                    NewKeys = rule.Mode == AlertType.NewRow ? Project(w, sample.Reading).Select(r => r.Id).Intersect(active.NewKeys).ToArray() : []
+                };
+            else if (changed && Matches(rule, oldText, newText, added.Length > 0))
+                pending = new(rule, 1, sample.Time, rule.Mode == AlertType.NewRow ? added : []);
+        }
+        var notify = pending != null && pending.Hits >= rule.Consecutive;
+        now = now with { Pending = notify ? null : pending, LastAlert = notify ? sample.Time : lastAlert };
         if (!changed)
-            return new(now, null, false);
-        bool notify = Matches(w.Rule, oldText, newText, added.Length > 0) && !options.IsQuiet(TimeOnly.FromDateTime(sample.Time.LocalDateTime));
-        var change = new History(w.Id, sample.Time, oldText, newText, visual ? last!.Preview : null, visual ? sample.Preview : null, notify);
+            return new(now, null, notify, notify ? pending!.Since : null);
+        var change = new History(w.Id, sample.Time, oldText, newText, visual ? last!.Preview : null, visual ? sample.Preview : null, notify)
+        {
+            Summary = Difference(w, last!.Reading, sample.Reading),
+            AlertedAt = notify ? sample.Time : null
+        };
         return new(now, change, notify);
+    }
+    static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, bool changed) => w.Rule.Mode switch
+    {
+        AlertType.Change => !changed,
+        AlertType.NewRow => Project(w, reading).Any(row => active.NewKeys.Contains(row.Id)),
+        AlertType.Appears => text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
+        AlertType.Disappears => !text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
+        AlertType.AtLeast => Number(text) >= Number(w.Rule.Term),
+        AlertType.AtMost => Number(text) <= Number(w.Rule.Term),
+        _ => false
+    };
+    static string Difference(Widget w, Reading before, Reading after)
+    {
+        if (after.Kind == "list" && RowIdentityKnown(w, before) && RowIdentityKnown(w, after))
+        {
+            var old = Project(w, before).ToDictionary(x => x.Id, x => x.Cells);
+            var current = Project(w, after).ToDictionary(x => x.Id, x => x.Cells);
+            var added = current.Keys.Except(old.Keys).Count();
+            var removed = old.Keys.Except(current.Keys).Count();
+            var edited = current.Count(pair => old.TryGetValue(pair.Key, out var cells) && !cells.SequenceEqual(pair.Value));
+            return added + removed + edited == 0 ? "순서 변경" : $"표시 범위  ·  추가 {added}  ·  삭제 {removed}  ·  수정 {edited}";
+        }
+        if (after.Kind == "value" && Number(before.Text) is decimal a && Number(after.Text) is decimal b)
+        {
+            try
+            { return "증감  " + (b - a).ToString("+#,0.############################;-#,0.############################;0", CultureInfo.InvariantCulture); }
+            catch (OverflowException) { return b > a ? "증가" : "감소"; }
+        }
+        return "";
     }
     static string DescribeWithKey(Widget w, Reading r) => string.Join('\n', Project(w, r).Select(row =>
         row.Id + "  ·  " + string.Join("  ·  ", row.Cells)));
@@ -153,6 +204,7 @@ public static class Schedule
             return obs;
         return obs with
         {
+            Pending = null,
             MissedFrom = due,
             MissedUntil = now
         };

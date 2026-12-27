@@ -97,8 +97,15 @@ internal static class Program
         await tools.Attach();
         await tools.Eval("LensPick.begin()");
         await FirstRun.Pick(view, "document.getElementById('free')");
-        await Task.Delay(250);
-        var result = await tools.Take();
+        // The picker finishes after two animation frames. Background WebView2
+        // can delay them while other windows are rendering.
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        PickResult? result = null;
+        while (result == null && wait.Elapsed < TimeSpan.FromSeconds(6))
+        {
+            await Task.Delay(80);
+            result = await tools.Take();
+        }
         if (result?.Ready != true)
             throw new Exception("pick failed " + result?.Error);
         var widget = new Widget { Name = "좌석", Url = url, Target = result.Anchor! };

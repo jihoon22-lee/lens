@@ -10,7 +10,7 @@ internal sealed class EditorWindow : Window
     readonly Observation state;
     readonly Snapshot? snapshot;
     readonly bool reset;
-    readonly TextBox name, group, minutes, limit, term;
+    readonly TextBox name, group, minutes, limit, term, consecutive, cooldown;
     readonly ComboBox mode, rule;
     readonly CheckBox manual, top;
     readonly Border preview;
@@ -56,8 +56,19 @@ internal sealed class EditorWindow : Window
         }).ToArray(), Array.IndexOf(alerts, draft.Rule.Mode));
         term = new TextBox { Text = draft.Rule.Term, MaxLength = 128 }.Named("알림 값");
         var criteria = Field("기준 숫자 또는 문구", term);
+        consecutive = new TextBox { Text = draft.Rule.Consecutive.ToString(), MaxLength = 2 }.Named("연속 확인 횟수");
+        cooldown = new TextBox { Text = draft.Rule.CooldownMinutes.ToString(), MaxLength = 4 }.Named("재알림 제한 시간");
+        var advanced = new Expander
+        {
+            Header = "알림 세부 설정",
+            IsExpanded = draft.Rule.Consecutive != 1 || draft.Rule.CooldownMinutes > 0,
+            Content = Col(Field("연속 확인 (1~10회)", consecutive), Field("재알림 제한 (0~1,440분)", cooldown),
+                Txt("변경된 상태가 연속으로 확인되면 한 번 알립니다. 제한 시간에도 변경 기록은 남습니다.", 12, "Muted", wrap: true)).Marg(top: 8, bottom: 6)
+        };
+        advanced.SetResourceReference(ForegroundProperty, "Soft");
         void RuleState()
         {
+            advanced.Visibility = SelectedAlert() == AlertType.None ? Visibility.Collapsed : Visibility.Visible;
             criteria.Visibility = SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Appears or AlertType.Disappears
                 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -113,6 +124,7 @@ internal sealed class EditorWindow : Window
         }
         fields.Children.Add(Field("변경 알림", rule));
         fields.Children.Add(criteria);
+        fields.Children.Add(advanced.Marg(bottom: 10));
         fields.Children.Add(top);
         if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
             fields.Children.Add(manual);
@@ -146,8 +158,17 @@ internal sealed class EditorWindow : Window
         var close = Btn("취소", Close);
         close.IsCancel = true;
         save = Btn(editing ? "저장" : "바탕화면에 추가", Save, "Primary", editing ? "\uE74E" : "\uE710");
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                Save();
+            }
+        };
+        save.ToolTip = "Ctrl + Enter";
         error = Txt("", 12, "Bad", wrap: true);
-        var bottom = Line(error, right: Row(close.Marg(right: 8), save)).Marg(top: 18);
+        var bottom = Col(error, Line(new Border(), right: Row(close.Marg(right: 8), save)).Marg(top: 4)).Marg(top: 10);
         var title = Txt(editing ? "위젯 설정" : "내 위젯 만들기", 22, "Ink", true).Marg(bottom: 20);
         var body = Width < 710 ?
             Line(Scroll(Col(left.Marg(bottom: 18), fields).Marg(right: 12)), top: title, bottom: bottom) :
@@ -165,6 +186,9 @@ internal sealed class EditorWindow : Window
     {
         _ = int.TryParse(minutes.Text, out int interval);
         _ = int.TryParse(limit.Text, out int n);
+        _ = int.TryParse(consecutive.Text, out int hits);
+        if (!int.TryParse(cooldown.Text, out int hold))
+            hold = -1;
         var picks = columns.Where(p => p.box.IsChecked == true).Select(p => p.index).ToArray();
         return original with
         {
@@ -180,7 +204,7 @@ internal sealed class EditorWindow : Window
                 Top = top.IsChecked == true
             },
             ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
-            Rule = new(SelectedAlert(), term.Text.Trim())
+            Rule = SelectedAlert() == AlertType.None ? new() : new(SelectedAlert(), term.Text.Trim(), hits, hold)
         };
     }
     void Draw()
@@ -198,6 +222,8 @@ internal sealed class EditorWindow : Window
         try
         {
             var w = Draft();
+            if (w.Rule.Consecutive is < 1 or > 10 || w.Rule.CooldownMinutes is < 0 or > 1440)
+                throw new InvalidDataException("연속 확인은 1~10회, 재알림 제한은 0~1,440분으로 설정하세요.");
             w.Check();
             if (columns.Count > 0 && columns.All(p => p.box.IsChecked != true))
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");

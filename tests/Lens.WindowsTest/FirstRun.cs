@@ -102,7 +102,7 @@ internal static class FirstRun
                     windowsVirtualKeyCode = 13
                 }));
     }
-    static IEnumerable<T> Elements<T>(DependencyObject parent)
+    internal static IEnumerable<T> Elements<T>(DependencyObject parent)
     {
         if (parent is T instance)
             yield return instance;
