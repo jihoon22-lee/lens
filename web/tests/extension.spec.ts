@@ -17,6 +17,14 @@ test('Chrome action → isolated selection → native messaging transfers only t
   const web = createServer((request, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.setHeader('Cache-Control', 'no-store')
+    if (request.url === '/manual') {
+      res.end(
+        '<style>body{padding:80px}</style>' +
+          (closed ? '' : '<article><p>A</p><div class="amount">12석</div></article>') +
+          '<article><p>B</p><div class="amount">23석</div></article>',
+      )
+      return
+    }
     const count = request.url === '/second' ? 14 : 12
     const seats = (closed ? count + 1 : count) + '석'
     res.end(
@@ -89,6 +97,21 @@ test('Chrome action → isolated selection → native messaging transfers only t
       await tab.keyboard.press('Enter')
       console.log('Waiting for the native host reply')
       await expect(tab.getByRole('status')).toContainText('미리보기', { timeout: 15000 })
+      async function manualPick() {
+        const manual = await context.newPage()
+        if (!tab.isClosed()) await tab.close()
+        await manual.bringToFront()
+        await manual.goto('http://127.0.0.1:' + port + '/manual')
+        const current = (
+          await browser.send('Target.getTargets', { filter: [{ type: 'tab' }] })
+        ).targetInfos.find((t) => t.url === manual.url())!
+        await browser.send('Extensions.triggerAction', { id, targetId: current.targetId })
+        await expect(manual.locator('[data-lens-menu]')).toHaveCount(1, { timeout: 15000 })
+        await manual.getByText('12석').click()
+        await manual.keyboard.press('Enter')
+        await expect(manual.getByRole('status')).toContainText('미리보기')
+        await manual.close()
+      }
       if (windows) {
         console.log('Queueing a second selection while the first preview is open')
         const second = await context.newPage()
@@ -104,6 +127,7 @@ test('Chrome action → isolated selection → native messaging transfers only t
         await expect(second.getByRole('status')).toContainText('미리보기', { timeout: 15000 })
         await context.newPage()
         await second.close()
+        await manualPick()
         closed = true
         console.log('Both source tabs closed, verifying the installed app')
         const { stdout } = await promisify(execFile)(process.env.LENS_QA_VERIFY!, ['--verify-import'], {
@@ -117,6 +141,7 @@ test('Chrome action → isolated selection → native messaging transfers only t
       const data = JSON.parse(raw)
       expect(raw).not.toContain('NOT_IN_CLIP')
       expect(data.anchor.attrs.id).toBe('seats')
+      expect(data).toMatchObject({ version: 2, autoEligible: true, anchor: { autoEligible: true } })
       expect(data.reading.text).toBe('12석')
       const png = Buffer.from(data.image, 'base64')
       const width = png.readUInt32BE(16),
@@ -136,6 +161,14 @@ test('Chrome action → isolated selection → native messaging transfers only t
         ].map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data))
       }, data.image)
       expect(corners).toEqual(Array(4).fill([143, 238, 221, 255]))
+      await manualPick()
+      const manual = JSON.parse(await readFile(join(root, 'received.json'), 'utf8'))
+      expect(manual).toMatchObject({
+        version: 2,
+        autoEligible: false,
+        anchor: { autoEligible: false },
+        reading: { text: '12석' },
+      })
     } finally {
       console.log('Closing Chrome')
       await context.close()

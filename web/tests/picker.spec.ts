@@ -205,3 +205,48 @@ test('a modal covering an otherwise unchanged control prevents capture', async (
   )
   expect(await resolve(page, anchor)).toEqual({ error: 'covered' })
 })
+
+test('a style or common parent cannot identify a replacement even when originally unique', async ({
+  page,
+}) => {
+  await start(page, '<main id="stock"><article><p>A</p><span class="amount">12석</span></article></main>')
+  await page.getByText('12석').click()
+  const { anchor } = await finish(page)
+  expect(anchor.autoEligible).toBe(false)
+  await page.evaluate(
+    () => (document.querySelector('article')!.innerHTML = '<p>B</p><span class="amount">23석</span>'),
+  )
+  for (const autoEligible of [false, undefined, true])
+    expect(await resolve(page, { ...anchor, autoEligible })).toEqual({ error: 'missing' })
+})
+
+test('ambiguous selection stays manual after a peer is removed', async ({ page }) => {
+  await start(
+    page,
+    '<article><h2>Room</h2><span>12석</span></article><article><h2>Room</h2><span>23석</span></article>',
+  )
+  await page.getByText('12석').click()
+  const { anchor } = await finish(page)
+  expect(anchor.autoEligible).toBe(false)
+  await page
+    .locator('article')
+    .first()
+    .evaluate((e) => e.remove())
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+
+test('give explicit recovery reasons for a placeholder or duplicate, even if only one is numeric', async ({
+  page,
+}) => {
+  await start(page, '<article><h2>Room</h2><span>12석</span></article>')
+  await page.getByText('12석').click()
+  const { anchor } = await finish(page)
+  expect(anchor.autoEligible).toBe(true)
+  const lookup = () => page.evaluate((a) => window.LensPick.resolve(a, false, true), anchor)
+  await page.locator('span').evaluate((e) => (e.textContent = 'Loading…'))
+  expect(await lookup()).toEqual({ error: 'loading' })
+  await page.evaluate(() =>
+    document.body.insertAdjacentHTML('beforeend', '<article><h2>Room</h2><span>23석</span></article>'),
+  )
+  expect(await lookup()).toEqual({ error: 'ambiguous' })
+})

@@ -86,7 +86,8 @@ async function forward(m: Pick, s: chrome.runtime.MessageSender) {
   let response
   try {
     response = await chrome.runtime.sendNativeMessage('io.github.lens.widgets', {
-      version: 1,
+      version: 2,
+      autoEligible: m.result.anchor.autoEligible === true,
       url: m.url,
       anchor: m.result.anchor,
       reading: m.result.reading,

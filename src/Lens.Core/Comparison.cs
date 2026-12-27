@@ -158,7 +158,7 @@ public static class Schedule
         };
     }
     public static DateTimeOffset? Next(Widget w, Observation obs) =>
-        w.Paused || w.ManualOnly ? null :
+        w.Paused || w.DirectOnly ? null :
             (obs.Attempted ?? DateTimeOffset.MinValue).AddMinutes(w.Interval);
     public static IEnumerable<IGrouping<(string Url, int Width, int Height), Widget>> Batches(IEnumerable<Widget> due) =>
         due.GroupBy(w => (w.Url, w.Target.Viewport[0], w.Target.Viewport[1]));

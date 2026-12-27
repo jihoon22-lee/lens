@@ -95,12 +95,16 @@ internal static class ChromeImport
             return store.Widgets().Count() == 1;
         }, "first widget");
         await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가", setInterval: true);
+        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가");
         await WaitFor(() => File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data, "inbox"), "*.clip").Any(), "save");
         using (var store = new Store(db, new LocalProtection()))
         {
             var widgets = store.Widgets().ToDictionary(w => new Uri(w.Url).AbsolutePath);
-            if (widgets.Count != 2)
+            if (widgets.Count != 3)
                 throw new Exception("Incorrect number of imported widgets");
+            var restricted = widgets["/manual"];
+            if (!restricted.ManualOnly || restricted.Target.CanRefresh || store.Last(restricted.Id).Last?.Reading.Text != "12석")
+                throw new Exception("Ambiguous Chrome selection should be direct only");
             foreach (var (path, expected) in new[] { ("/", "12석"), ("/second", "14석") })
             {
                 var widget = widgets[path];
@@ -119,6 +123,9 @@ internal static class ChromeImport
         {
             using var store = new Store(db, new LocalProtection());
             var widgets = store.Widgets().ToDictionary(w => new Uri(w.Url).AbsolutePath);
+            var manual = widgets["/manual"];
+            if (store.Last(manual.Id).Last?.Reading.Text != "12석" || store.History(manual.Id).Count != 0)
+                throw new Exception("Unrelated replacement was observed");
             foreach (var (path, oldValue, updated) in new[] { ("/", "12석", "13석"), ("/second", "14석", "15석") })
             {
                 var id = widgets[path].Id;

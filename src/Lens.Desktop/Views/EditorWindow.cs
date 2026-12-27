@@ -39,7 +39,7 @@ internal sealed class EditorWindow : Window
         minutes = new TextBox { Text = draft.Interval.ToString(), MaxLength = 4 }.Named("갱신 주기");
         limit = new TextBox { Text = draft.Limit.ToString(), MaxLength = 3 }.Named("표시 행 수");
         mode = Choice("보기", isArea ? ["원본 영역"] : ["원본 모양", "간결하게"], draft.Compact ? 1 : 0);
-        manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.ManualOnly);
+        manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Toggle("항상 위에 고정", draft.Layout.Top);
         alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
             [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.Appears, AlertType.Disappears] :
@@ -116,6 +116,7 @@ internal sealed class EditorWindow : Window
         fields.Children.Add(top);
         if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
             fields.Children.Add(manual);
+        manual.IsEnabled = draft.Target.CanRefresh;
         minutes.IsEnabled = manual.IsChecked != true;
         manual.Checked += (_, _) => minutes.IsEnabled = false;
         manual.Unchecked += (_, _) => minutes.IsEnabled = true;
@@ -130,6 +131,8 @@ internal sealed class EditorWindow : Window
             "변경된 내용은 기록에 남습니다. 기준값을 넘었을 때 한 번만 알립니다.";
         if (editing && reset)
             description = "기존 기록은 남기고 선택한 위치에서 새 기준으로 시작합니다.";
+        if (!draft.Target.CanRefresh)
+            description = "직접 갱신 전용입니다. 비슷한 항목과 구분하기 어려워 자동으로 읽지 않습니다. Chrome에서 직접 보내거나 고유한 제목과 함께 다시 선택하세요.";
         var left = Col(Line(Txt("미리보기", 13, "Soft", true), right: Badge(TypeName(draft.Target.Kind))).Marg(bottom: 12),
             preview, Txt(Host(draft.Url), 13, "Ink", true).Marg(top: 14), Txt(description, 12, "Soft", wrap: true).Marg(top: 8));
         if (isList)
@@ -176,7 +179,7 @@ internal sealed class EditorWindow : Window
             {
                 Top = top.IsChecked == true
             },
-            ManualOnly = manual.IsChecked == true,
+            ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
             Rule = new(SelectedAlert(), term.Text.Trim())
         };
     }
@@ -242,6 +245,7 @@ internal sealed class EditorWindow : Window
             Name = title[..Math.Min(180, title.Length)],
             Url = url,
             Target = target,
+            ManualOnly = !target.CanRefresh || update || (draft.Target.CanRefresh && draft.ManualOnly),
             Columns = columns,
             RowKeys = changedKind ? [] : draft.RowKeys,
             Rule = changedKind ? new Alert() : draft.Rule,
