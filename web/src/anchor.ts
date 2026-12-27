@@ -2,6 +2,7 @@ export type Kind = 'value' | 'list' | 'area'
 export type Rect = { x: number; y: number; width: number; height: number }
 export type Anchor = {
   v: 1
+  autoEligible?: boolean
   tag: string
   path: string
   attrs: Record<string, string>
@@ -196,8 +197,24 @@ export function describe(el: Element, rect?: Rect): Anchor {
   }
 }
 
+// Keep in sync with Anchor.CanRefresh. Structural hints only narrow a match.
+// Siblings can share a style or a parent even after the chosen item disappears.
+function hasIdentity(a: Anchor) {
+  return !!(
+    a.title ||
+    a.label ||
+    a.scope ||
+    (a.rowKey && (a.column || a.tag === 'tr')) ||
+    (a.kind === 'list' && a.headers.length) ||
+    a.tag === 'h1' ||
+    ['id', 'data-id', 'data-key', 'data-testid', 'aria-label'].some((k) => a.attrs[k]?.trim())
+  )
+}
+export type Lookup = { error: string }
+
 // A path is a hint. It may become the next product or a different row after a reorder.
-export function locate(a: Anchor): Element | null {
+export function locate(a: Anchor, status?: Lookup): Element | null {
+  if (a.autoEligible === false || !hasIdentity(a)) return null
   if (a.v !== 1 || !/^[a-z][a-z0-9-]{0,59}$/.test(a.tag) || !['area', 'value', 'list'].includes(a.kind))
     return null
   const all = document.getElementsByTagName(a.tag)
@@ -210,39 +227,40 @@ export function locate(a: Anchor): Element | null {
     if (a.scope && a.scope !== componentKey(el)) continue
     if (a.rowKey || a.column || a.headers.length) {
       const ctx = tableData(el, a)
-      if (ctx.ambiguous || (a.keyColumn && a.keyColumn !== ctx.keyColumn)) continue
+      if (
+        ctx.ambiguous ||
+        (a.keyColumn && a.keyColumn !== ctx.keyColumn) ||
+        (a.headers.length && !a.headers.every((h) => ctx.headers.includes(h)))
+      ) {
+        if (status) status.error = 'schema'
+        continue
+      }
       if (a.rowKey && ctx.rowKey !== a.rowKey) continue
       if (a.column && ctx.column !== a.column) continue
-      if (a.headers.length && !a.headers.every((h) => ctx.headers.includes(h))) continue
     }
     if (a.label && a.label !== label(el)) continue
     if (a.title && a.title !== contextTitle(el)) continue
     if (!eligible(el) || kindOf(el, !!a.region || !!a.offset) !== a.kind) continue
-    if (a.numeric && !looksNumeric(el)) continue
+
     const identified = exactKeys.length || (a.rowKey && a.column)
     const hasClass = a.classes?.some((c) => el.classList.contains(c))
     if (!identified && a.classes?.length && !hasClass) continue
-    const context =
-      identified ||
-      a.rowKey ||
-      a.column ||
-      a.headers.length ||
-      a.title ||
-      a.label ||
-      a.scope ||
-      a.parentId ||
-      hasClass
-    if (
-      !context &&
-      !(
-        all.length === 1 &&
-        ['h1', 'canvas', 'svg', 'table', 'ul', 'ol', 'main', 'article', 'img'].includes(a.tag)
-      )
-    )
-      continue
-    // Never use a matching nth-of-type path to break a tie after an insertion.
-    if (match) return null
+    // Decide uniqueness before testing the changing value. A temporary placeholder
+    // in one of two cards must never make the other one unique.
+    if (match) {
+      if (status) status.error = 'ambiguous'
+      return null
+    }
     match = el
+  }
+  if (
+    match &&
+    ((a.numeric && !looksNumeric(match)) ||
+      match.closest('[aria-busy=true]') ||
+      (a.kind === 'value' && /^(?:loading|불러오는 중|로딩 중)[.… ]*$/i.test(words(match))))
+  ) {
+    if (status) status.error = 'loading'
+    return null
   }
   return match
 }
@@ -301,12 +319,25 @@ export function read(el: Element, a: Anchor): Result {
     })
   )
     return { error: 'private' }
-  if (!a.offset) {
-    const x = r.x + r.width / 2,
-      y = r.y + r.height / 2
+  for (const [u, v] of [
+    [0.5, 0.5],
+    [0.1, 0.1],
+    [0.9, 0.1],
+    [0.1, 0.9],
+    [0.9, 0.9],
+  ]) {
+    // A fractional glyph boundary can hit a neighboring inline box.
+    const x = r.x + (r.width < 30 ? r.width / 2 : r.width * u),
+      y = r.y + (r.height < 30 ? r.height / 2 : r.height * v)
     if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
       const surface = document.elementFromPoint(x, y)
-      if (surface && !el.contains(surface) && !surface.contains(el)) return { error: 'covered' }
+      if (
+        surface &&
+        !el.contains(surface) &&
+        !surface.contains(el) &&
+        (!a.offset || surface.closest('dialog,[role=dialog],[aria-modal=true],[popover]'))
+      )
+        return { error: 'covered' }
     }
   }
   const clip = {

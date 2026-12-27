@@ -274,6 +274,8 @@ internal sealed partial class ManagerWindow : Window
         var panel = Col(head, body, bottom);
         if (state.Error != "")
             panel.Children.Add(Txt(state.Error, 12, "Warning", wrap: true).Marg(top: 6));
+        if (!w.Target.CanRefresh)
+            panel.Children.Add(Btn("자동 갱신을 위해 다시 선택", () => shell.Browse(w.Url, w, true), "Quiet"));
         if (w.Layout.PassThrough)
             panel.Children.Add(Btn("클릭 통과 해제", () => Space.Layout(id, w.Layout with { PassThrough = false }), "Quiet"));
         if (state.MissedFrom != null)

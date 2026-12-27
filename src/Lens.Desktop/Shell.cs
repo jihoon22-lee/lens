@@ -118,7 +118,7 @@ internal sealed class Shell : IDisposable
     {
         if (Space.Find(id) is not { } w)
             return;
-        if (w.ManualOnly)
+        if (w.DirectOnly)
         {
             Manage();
             if (Ask(manager, "Chrome에서 확장 버튼으로 같은 영역을 다시 보내세요. 지금 기본 브라우저에서 원본을 열까요?"))
@@ -225,8 +225,8 @@ internal sealed class Shell : IDisposable
         if (w.Target.Kind != "area")
             Add(compact ? "원본 모양으로 보기" : "간결하게 보기", () => EditState(x => x with { Compact = !compact }));
         Add("변경 기록", () => History(id));
-        Add(w.ManualOnly ? "Chrome에서 갱신" : "지금 갱신", () => Refresh(id));
-        if (!w.ManualOnly)
+        Add(w.DirectOnly ? "Chrome에서 갱신" : "지금 갱신", () => Refresh(id));
+        if (!w.DirectOnly)
             Add(w.Paused ? "자동 갱신 재개" : "자동 갱신 일시정지", () => EditState(x => x with { Paused = !x.Paused }));
         menu.Items.Add(new Separator());
         Add(w.Layout.Hidden ? "위젯 표시" : "위젯 숨기기", () => Layout(p => p with { Hidden = !p.Hidden }));
@@ -336,12 +336,12 @@ internal sealed class Shell : IDisposable
                         throw new InvalidDataException();
                     var sample = Images.Make(clip.Reading, clip.Image);
                     Manage();
-                    var matches = Space.Widgets.Where(w => w.Url == clip.Url && w.ManualOnly && w.Target.Kind == clip.Anchor.Kind).ToList();
+                    var matches = Space.Widgets.Where(w => w.Url == clip.Url && w.DirectOnly && w.Target.Kind == clip.Anchor.Kind).ToList();
                     var editor = matches.Count == 0 ? null : new ImportChoice(matches, clip, sample) { Owner = manager };
                     if (editor == null || editor.ShowDialog() == true)
                     {
                         var edit = editor?.Update;
-                        if (EditorWindow.Preview(manager, Space, clip.Url, clip.Anchor, sample, edit, true, edit != null) is { } saved && edit == null)
+                        if (EditorWindow.Preview(manager, Space, clip.Url, clip.CheckedTarget, sample, edit, true, edit != null) is { } saved && edit == null)
                             Added(saved);
                     }
                     File.Delete(file);

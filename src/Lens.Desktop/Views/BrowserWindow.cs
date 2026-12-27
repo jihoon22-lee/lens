@@ -178,6 +178,11 @@ internal sealed class BrowserWindow : Window
             var url = web.Source;
             if (!Wire.IsWeb(url))
                 return;
+            if (!data.Anchor!.CanRefresh)
+            {
+                status.Text = "대상을 구분할 수 없습니다. 고유한 제목이나 행 이름을 포함해 다시 선택하세요.";
+                return;
+            }
             var image = await PageTools.Capture(web, data.Reading!.Clip);
             if (stamp != generation || closing || url != web.Source)
                 return;

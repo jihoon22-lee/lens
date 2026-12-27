@@ -13,7 +13,7 @@ internal static class RecoveryTest
 {
     internal enum Page
     {
-        Late, SignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
+        Late, Duplicate, SignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
     }
 
     // Only a temporary local page. No connection to the user's site or browser profile.
@@ -75,6 +75,9 @@ internal static class RecoveryTest
                             case Page.Redirect when !request.Contains(" /signin "):
                                 status = "302 Found";
                                 headers = "Location: /signin\r\n";
+                                break;
+                            case Page.Duplicate:
+                                html = "<span id='seats'>12</span><span id='seats'>23</span>";
                                 break;
                             case Page.SignIn:
                                 html = "<input type=password>" + html;
@@ -196,6 +199,19 @@ internal static class RecoveryTest
             var cancelled = await resumed.Renderer.RefreshPage([widget], _ => false);
             if (cancelled.Length != 0 || resumed.Renderer.Navigations != count)
                 throw new Exception("cancelled batch started a navigation");
+            site.Mode = Page.Duplicate;
+            await resumed.RefreshOne(widget);
+            if (resumed.Find(widget.Id)!.Target.CanRefresh || resumed.Last(widget.Id).Last?.Reading.Text != "17")
+                throw new Exception("ambiguous result replaced the original");
+            count = resumed.Renderer.Navigations;
+            site.Mode = Page.Ready;
+            resumed.AddOrEdit(widget with { Name = "stale editor" });
+            await resumed.RefreshOne(widget);
+            if (resumed.Renderer.Navigations != count || resumed.Store.History(widget.Id).Count != 1 || alerts != 1)
+                throw new Exception("ambiguity was cleared without reselection");
+            resumed.AddOrEdit(widget, state.Last, reset: true);
+            if (resumed.Find(widget.Id)!.DirectOnly || alerts != 1)
+                throw new Exception("explicit reselection did not reset the baseline");
         }
         Console.WriteLine("Late content, background request policy, HTTP and network failures, redirects, sign-in, gap and alert recovery OK");
     }

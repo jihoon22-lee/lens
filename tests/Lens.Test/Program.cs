@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using Lens.Core;
 
 var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
-var w = new Widget { Name = "예매", Url = "https://example.test/tickets", Target = new Anchor { Tag = "span" } };
+var w = new Widget { Name = "예매", Url = "https://example.test/tickets", Target = new Anchor { Tag = "span", Attrs = new() { ["id"] = "seats" } } };
 var first = Value("₩1,250");
 var start = new Observation { Last = first, Attempted = now };
 var cases = new XElement("testsuite", new XAttribute("name", "Lens.Core"));
@@ -317,6 +317,24 @@ Run("cross-language camel case contract", () =>
 {
     var anchor = JsonSerializer.Deserialize<Anchor>("""{"tag":"span","kind":"value","v":1,"rowKey":"7","column":"qty","viewport":[1024,768]}""", Wire.Json);
     Check(anchor!.Valid() && anchor.RowKey == "7");
+});
+Run("legacy and manual picks cannot opt into automatic refresh without identity", () =>
+{
+    var weak = new Anchor { Tag = "span", ParentId = "prices", Classes = ["amount"] };
+    foreach (var target in new[] { weak, weak with { AutoEligible = true }, w.Target with { AutoEligible = false } })
+    {
+        var restored = JsonSerializer.Deserialize<Widget>(JsonSerializer.Serialize(w with { Target = target }, Wire.Json), Wire.Json)!;
+        Check(restored.DirectOnly && Schedule.Next(restored, start) == null);
+    }
+    var png = new byte[25];
+    new byte[] { 137, 80, 78, 71 }.CopyTo(png, 0);
+    var legacy = new ImportClip(1, w.Url, w.Target, first.Reading, png);
+    Check(legacy.Valid() && !legacy.CheckedTarget.CanRefresh);
+    var sent = legacy with { Version = 2, AutoEligible = true, Anchor = w.Target with { AutoEligible = true } };
+    Check(sent.Valid() && sent.CheckedTarget.CanRefresh);
+    Check(!(sent with { AutoEligible = false }).Valid());
+    Check(!(sent with { Anchor = weak with { AutoEligible = true } }).Valid());
+    Check((sent with { AutoEligible = false, Anchor = weak with { AutoEligible = false } }).Valid());
 });
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)

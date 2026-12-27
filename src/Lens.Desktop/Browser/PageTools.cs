@@ -95,7 +95,7 @@ internal sealed class PageTools(CoreWebView2 browser)
     public async Task<PickResult> Locate(Anchor a, bool focus = false)
     {
         var data = JsonSerializer.Serialize(a, Wire.Json);
-        var raw = await Eval("LensPick.resolve(" + data + "," + (focus ? "true" : "false") + ")");
+        var raw = await Eval("LensPick.resolve(" + data + "," + (focus ? "true" : "false") + ",true)");
         return raw.Deserialize<PickResult>(Wire.Json) ?? new(null, null, "missing");
     }
     public static async Task<byte[]> Capture(CoreWebView2 page, Clip area)

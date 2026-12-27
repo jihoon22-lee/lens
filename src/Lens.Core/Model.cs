@@ -39,6 +39,13 @@ public readonly record struct Clip(double X, double Y, double Width, double Heig
 public sealed record Anchor
 {
     public int V { get; init; } = 1;
+    // Missing on legacy anchors. Recheck the available identity evidence on every load.
+    public bool? AutoEligible { get; init; }
+    [JsonIgnore]
+    public bool CanRefresh => AutoEligible != false && (Title.Length > 0 || Label.Length > 0 || Scope.Length > 0 ||
+        RowKey.Length > 0 && (Column.Length > 0 || Tag == "tr") || Kind == "list" && Headers.Length > 0 ||
+        Tag == "h1" || Attrs.Any(pair => pair.Key is "id" or "data-id" or "data-key" or "data-testid" or "aria-label"
+            && !string.IsNullOrWhiteSpace(pair.Value)));
     public string Tag { get; init; } = "";
     public string Path { get; init; } = "";
     public Dictionary<string, string> Attrs { get; init; } = [];
@@ -89,7 +96,12 @@ public sealed record Reading
 }
 public sealed record ImportClip(int Version, string Url, Anchor Anchor, Reading Reading, byte[] Image)
 {
-    public bool Valid() => Version == 1 && Wire.IsWeb(Url) && Anchor?.Valid() == true && Reading?.Valid() == true &&
+    public bool? AutoEligible { get; init; }
+    [JsonIgnore]
+    public Anchor CheckedTarget => Version == 1 ? Anchor with { AutoEligible = false } : Anchor;
+    public bool Valid() => Wire.IsWeb(Url) && Anchor?.Valid() == true && Reading?.Valid() == true &&
+        (Version == 1 || Version == 2 && AutoEligible.HasValue && AutoEligible == Anchor.AutoEligible &&
+            AutoEligible == Anchor.CanRefresh) &&
         Anchor.Kind == Reading.Kind && Image is { Length: > 24 and <= 6 * 1024 * 1024 } && Image[0] == 137 &&
         Image.AsSpan(1, 3).SequenceEqual("PNG"u8);
 }
@@ -135,6 +147,8 @@ public sealed record Widget
     public required Anchor Target { get; init; }
     public int Interval { get; init; } = 5;
     public bool ManualOnly { get; init; }
+    [JsonIgnore]
+    public bool DirectOnly => ManualOnly || !Target.CanRefresh;
     public bool Paused { get; init; }
     public bool Compact { get; init; }
     public int[] Columns { get; init; } = [];

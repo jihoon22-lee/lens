@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace Lens.Desktop.Browser;
 
-internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error);
+internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false);
 
 internal sealed class Renderer(string folder) : IDisposable
 {
@@ -45,6 +45,7 @@ internal sealed class Renderer(string folder) : IDisposable
 
     public async Task<Refresh[]> RefreshPage(IReadOnlyList<Widget> batch, Func<Guid, bool>? current = null)
     {
+        batch = batch.Where(w => !w.DirectOnly).ToArray();
         if (batch.Count == 0)
             return [];
         var first = batch[0];
@@ -83,11 +84,23 @@ internal sealed class Renderer(string folder) : IDisposable
                         waiting.Remove(w.Id);
                         continue;
                     }
+                    bool Ambiguous(PickResult pick)
+                    {
+                        if (pick.Error != "ambiguous")
+                            return false;
+                        results[w.Id] = new(w.Id, null, "같은 조건의 항목이 여러 개입니다. 영역을 다시 선택하세요.", true);
+                        waiting.Remove(w.Id);
+                        return true;
+                    }
                     var a = await tools.Locate(w.Target);
+                    if (Ambiguous(a))
+                        continue;
                     if (!a.Ready || !Comparison.Compatible(w, a.Reading!))
                     {
                         details[w.Id] = a.Error switch
                         {
+                            "loading" => "내용이 아직 로딩 중입니다. 잠시 후 다시 확인하세요.",
+                            "schema" => "표의 구조나 열 제목이 달라졌습니다. 원본을 확인하세요.",
                             "covered" => "다른 창이나 안내가 영역을 가리고 있습니다. 원본을 확인하세요.",
                             "private" => "입력란이나 외부 프레임이 겹칩니다. 다시 선택하세요.",
                             "size" => "영역이 너무 큽니다. 범위를 줄여 주세요.",
@@ -99,11 +112,11 @@ internal sealed class Renderer(string folder) : IDisposable
                     details.Remove(w.Id);
                     await Task.Delay(120);
                     var b = await tools.Locate(w.Target);
-                    if (!Needed(w.Id) || !b.Ready || !a.Reading!.SameContent(b.Reading!))
+                    if (!Needed(w.Id) || Ambiguous(b) || !b.Ready || !a.Reading!.SameContent(b.Reading!))
                         continue;
                     var image = await surface.Capture(b.Reading!.Clip);
                     var c = await tools.Locate(w.Target);
-                    if (!c.Ready || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
+                    if (Ambiguous(c) || !c.Ready || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
                         continue;
                     results[w.Id] = new(w.Id, Images.Make(b.Reading, image), "");
                     waiting.Remove(w.Id);

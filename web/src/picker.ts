@@ -142,6 +142,7 @@ export function begin(done?: Close) {
   function accept() {
     if (!pick) return
     const { el, anchor } = selection(pick, area)
+    anchor.autoEligible = locate(anchor) === el
     const data = read(el, anchor)
     if ('error' in data) {
       label.textContent = msg[data.error]
@@ -150,6 +151,7 @@ export function begin(done?: Close) {
     const url = location.href
     latest = () => {
       if (location.href !== url || !el.isConnected) return false
+      if (data.anchor.autoEligible && locate(data.anchor) !== el) return false
       const next = read(el, data.anchor)
       return 'reading' in next && JSON.stringify(next.reading) === JSON.stringify(data.reading)
     }
@@ -257,9 +259,10 @@ export function begin(done?: Close) {
   return true
 }
 
-function resolve(a: Anchor, focus = false): Result {
-  const el = locate(a)
-  if (!el) return { error: 'missing' }
+function resolve(a: Anchor, focus = false, detailed = false): Result {
+  const status = { error: 'missing' }
+  const el = locate(a, detailed ? status : undefined)
+  if (!el) return status
   const r = regionRect(el, a)
   if (r.y < 0 || r.y + r.height > innerHeight || r.x < 0 || r.x + r.width > innerWidth || focus)
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })

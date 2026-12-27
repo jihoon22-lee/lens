@@ -67,6 +67,8 @@ internal sealed class Workspace : IDisposable
         // A user editing a rule never receives an alert just for saving.
         if (initial == null)
         {
+            if (Find(w.Id) is { } saved && !saved.Target.CanRefresh)
+                w = w with { Target = saved.Target, ManualOnly = true };
             Set(w);
             return;
         }
@@ -160,7 +162,7 @@ internal sealed class Workspace : IDisposable
     {
         if (closed)
             return;
-        var available = widgets.Values.Where(w => !w.ManualOnly && !w.Paused).ToArray();
+        var available = widgets.Values.Where(w => !w.DirectOnly && !w.Paused).ToArray();
         var now = DateTimeOffset.UtcNow;
         lastTick = now;
         foreach (var w in available)
@@ -178,7 +180,7 @@ internal sealed class Workspace : IDisposable
     public Task RefreshVisible() => Refresh(widgets.Values.Where(w => !w.Paused));
     Task Refresh(IEnumerable<Widget> items)
     {
-        var due = items.Where(w => !w.ManualOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
+        var due = items.Where(w => !w.DirectOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
         return Task.WhenAll(Schedule.Batches(due).Select(batch => RefreshBatch(batch.ToArray())));
     }
     async Task RefreshBatch(Widget[] batch)
@@ -215,7 +217,7 @@ internal sealed class Workspace : IDisposable
                             Notify?.Invoke(w, update.Change);
                     }
                     else
-                        Set(w, state with
+                        Set(result.Ambiguous ? w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true } : w, state with
                         {
                             Attempted = completed,
                             Error = result.Error
@@ -251,11 +253,13 @@ internal sealed class Workspace : IDisposable
         var state = Last(w.Id);
         if (IsBusy(w.Id))
             return "갱신 중…";
+        if (!w.Target.CanRefresh)
+            return "직접 갱신 전용";
         if (w.Paused)
             return "일시정지";
         if (state.Error.Length > 0)
             return "확인 필요";
-        if (w.ManualOnly)
+        if (w.DirectOnly)
             return "Chrome에서 직접 갱신";
         return state.Last == null ? "첫 확인 대기" : Time(state.Last.Time) + " 확인";
     }
@@ -268,6 +272,8 @@ internal sealed class Workspace : IDisposable
             rows.Add("다음 갱신   " + (state.Attempted != null ? Time(next) : "곧"));
         if (state.MissedFrom != null)
             rows.Add("관측 공백   " + Time(state.MissedFrom) + " ~ " + Time(state.MissedUntil));
+        if (!w.Target.CanRefresh)
+            rows.Add("대상을 구분하기 어렵습니다. 자동 갱신하려면 영역을 다시 선택하세요.");
         if (state.Error.Length > 0)
             rows.Add(state.Error);
         return string.Join(Environment.NewLine, rows);
