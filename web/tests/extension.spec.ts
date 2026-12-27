@@ -11,11 +11,14 @@ const id = 'odggmmhghicmojjnipffbdgleonhkinc'
 test('Chrome action → isolated selection → native messaging transfers only the clip', async () => {
   const windows = process.platform === 'win32' && !!process.env.LENS_QA_VERIFY
   test.skip(process.platform !== 'linux' && !windows, 'Use the isolated installer test for Windows')
-  if (windows) test.setTimeout(130_000)
+  if (windows) test.setTimeout(210_000)
   const root = await mkdtemp(join(tmpdir(), 'lens-chrome-'))
+  let closed = false
   const web = createServer((request, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
-    const seats = request.url === '/second' ? '14석' : '12석'
+    res.setHeader('Cache-Control', 'no-store')
+    const count = request.url === '/second' ? 14 : 12
+    const seats = (closed ? count + 1 : count) + '석'
     res.end(
       '<style>body{padding:80px}#seats{font-size:30px;background:#8feedd;width:180px;height:60px}</style>' +
         '<h1>Room A</h1><div id="seats">' +
@@ -101,9 +104,10 @@ test('Chrome action → isolated selection → native messaging transfers only t
         await expect(second.getByRole('status')).toContainText('미리보기', { timeout: 15000 })
         await context.newPage()
         await second.close()
+        closed = true
         console.log('Both source tabs closed, verifying the installed app')
         const { stdout } = await promisify(execFile)(process.env.LENS_QA_VERIFY!, ['--verify-import'], {
-          timeout: 105_000,
+          timeout: 165_000,
         })
         expect(stdout).toContain('PASS')
         console.log(stdout)

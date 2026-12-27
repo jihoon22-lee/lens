@@ -24,18 +24,18 @@ internal static class ChromeImport
         catch (System.ComponentModel.Win32Exception) { return false; }
     });
 
-    static async Task WaitFor(Func<bool> ready, string stage)
+    static async Task WaitFor(Func<bool> ready, string stage, int timeout = 25, int poll = 120)
     {
         var sw = Stopwatch.StartNew();
         while (!ready())
         {
-            if (sw.Elapsed.TotalSeconds > 25)
+            if (sw.Elapsed.TotalSeconds > timeout)
                 throw new Exception("Chrome import timeout at " + stage);
-            await Task.Delay(120);
+            await Task.Delay(poll);
         }
     }
 
-    static async Task Invoke(int pid, string window, string button)
+    static async Task Invoke(int pid, string window, string button, bool setInterval = false)
     {
         await WaitFor(() =>
         {
@@ -51,6 +51,15 @@ internal static class ChromeImport
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
                 if (item == null || !item.Current.IsEnabled)
                     continue;
+                if (setInterval)
+                {
+                    var minutes = dialog!.FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.NameProperty, "갱신 주기"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)));
+                    if (minutes == null || !minutes.Current.IsEnabled)
+                        return false;
+                    ((ValuePattern)minutes.GetCurrentPattern(ValuePattern.Pattern)).SetValue("1");
+                }
                 ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
                 return true;
             }
@@ -77,7 +86,7 @@ internal static class ChromeImport
     static async Task SaveAndVerify(Process app)
     {
         var db = Path.Combine(Data, "board.sqlite");
-        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가");
+        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가", setInterval: true);
         await WaitFor(() =>
         {
             if (!File.Exists(db))
@@ -85,7 +94,7 @@ internal static class ChromeImport
             using var store = new Store(db, new LocalProtection());
             return store.Widgets().Count() == 1;
         }, "first widget");
-        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가");
+        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가", setInterval: true);
         await WaitFor(() => File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data, "inbox"), "*.clip").Any(), "save");
         using (var store = new Store(db, new LocalProtection()))
         {
@@ -96,7 +105,7 @@ internal static class ChromeImport
             {
                 var widget = widgets[path];
                 var sample = store.Last(widget.Id).Last!;
-                if (new Uri(widget.Url).Host != "127.0.0.1" || widget.Target.Attrs["id"] != "seats" ||
+                if (widget.Interval != 1 || widget.ManualOnly || new Uri(widget.Url).Host != "127.0.0.1" || widget.Target.Attrs["id"] != "seats" ||
                     sample.Reading.Text != expected || sample.Reading.Clip.Width != 180 || sample.Reading.Clip.Height != 60)
                     throw new Exception("Unexpected Windows import");
                 var bitmap = Lens.Desktop.Browser.Images.Bitmap(sample.Image);
@@ -104,6 +113,27 @@ internal static class ChromeImport
                     throw new Exception("Uncropped image");
             }
         }
+        // Exercise the production timer and WebView2 with the Chrome tabs closed.
+        // No refresh button, network interception or clock substitution here.
+        await WaitFor(() =>
+        {
+            using var store = new Store(db, new LocalProtection());
+            var widgets = store.Widgets().ToDictionary(w => new Uri(w.Url).AbsolutePath);
+            foreach (var (path, oldValue, updated) in new[] { ("/", "12석", "13석"), ("/second", "14석", "15석") })
+            {
+                var id = widgets[path].Id;
+                var current = store.Last(id);
+                if (current.Error != "")
+                    throw new Exception("Refresh after closing Chrome tab: " + current.Error);
+                if (current.Last?.Reading.Text != updated)
+                    return false;
+                var change = store.History(id).Single();
+                if (change.Before != oldValue || change.After != updated)
+                    throw new Exception("Incorrect change after automatic refresh");
+            }
+            return true;
+        }, "automatic refresh with both Chrome tabs closed", timeout: 105, poll: 1000);
+        Console.WriteLine("Both Chrome selections refreshed automatically and produced exactly one change per widget");
         await Invoke(app.Id, "lens", "설정");
         await Invoke(app.Id, "lens", "lens 종료");
         await app.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
