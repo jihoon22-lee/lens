@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Drawing;
@@ -12,6 +14,7 @@ internal static class Program
     [STAThread]
     static int Main()
     {
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
@@ -31,7 +34,10 @@ internal static class Program
         var view = surf.Page;
         var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
-        view.NavigateToString("""
+        var fixture=Path.Combine(AppContext.BaseDirectory,"Fixture");
+        Directory.CreateDirectory(fixture);
+        view.SetVirtualHostNameToFolderMapping("web.lens.test",fixture,CoreWebView2HostResourceAccessKind.DenyCors);
+        File.WriteAllText(Path.Combine(fixture,"page.html"),"""
         <!doctype html><style>*{margin:0}body{background:white}</style>
         <canvas width="160" height="90"></canvas>
         <svg width="180" height="90"><rect fill="#3051ec" width="180" height="90"/></svg>
@@ -40,6 +46,7 @@ internal static class Program
         setTimeout(()=>paint('#ee3150'),100)
         </script>
         """);
+        view.Navigate("https://web.lens.test/page.html");
         if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10))) throw new Exception("navigation failed");
         await Task.Delay(500);
         await Verify(0, 0xee3150);
@@ -47,6 +54,36 @@ internal static class Program
         await view.ExecuteScriptAsync("paint('#11ccbb')");
         await Task.Delay(150);
         await Verify(0, 0x11ccbb);
+        const string url=Wire.Demo;
+        await surf.Navigate(url,1200,800);
+        var tools=new PageTools(view);
+        await tools.Attach();
+        await tools.Eval("LensPick.begin()");
+        await tools.Eval("""
+        (()=>{
+          const r=document.getElementById('free').getBoundingClientRect();
+          for (const type of ['pointerdown','pointerup']) document.dispatchEvent(new PointerEvent(type,{clientX:r.left+3,clientY:r.top+3}));
+          document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+          return true;
+        })()
+        """);
+        await Task.Delay(250);
+        var result=await tools.Take();
+        if(result?.Ready!=true)throw new Exception("pick failed "+result?.Error);
+        var widget=new Widget {Name="좌석",Url=url,Target=result.Anchor!};
+        Console.WriteLine("picked "+result.Reading!.Text);
+        using var pool=new Renderer(profile);
+        var widgets=Enumerable.Range(1,10).Select(i=>widget with{Id=Guid.NewGuid()}).ToArray();
+        var shots=await pool.RefreshPage(widgets);
+        Console.WriteLine("observations "+shots.Length+" navigations "+pool.Navigations+" surfaces "+pool.PeakSurfaces);
+        foreach(var shot in shots)
+            if(shot.Sample?.Reading.Text.EndsWith("석")!=true)throw new Exception(shot.Error);
+        if(shots.Length!=10 || pool.Navigations!=1)throw new Exception("batch failed");
+        var pages=Enumerable.Range(1,3).Select(j=>pool.RefreshPage([widget with {Url=url+"?demo="+j}]));
+        var parallel=await Task.WhenAll(pages);
+        if(pool.PeakSurfaces!=2 || parallel.SelectMany(rows=>rows).Any(row=>row.Sample==null))throw new Exception("concurrency failed");
+        Console.WriteLine("parallel queue peak "+pool.PeakSurfaces);
+        await UiTest.Run(widget,shots[0].Sample!);
         async Task Verify(int x, int expected)
         {
             var bytes = await surf.Capture(new Clip(x, 0, 75, 45));

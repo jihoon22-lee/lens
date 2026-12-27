@@ -1,0 +1,142 @@
+Unicode true
+RequestExecutionLevel user
+ManifestDPIAware true
+!include MUI2.nsh
+!include LogicLib.nsh
+!include x64.nsh
+!ifndef ID
+  !define ID "LensWidgets"
+!endif
+!ifndef HOSTNAME
+  !define HOSTNAME "io.github.lens.widgets"
+!endif
+!ifndef SHORTCUT
+  !define SHORTCUT "lens · 웹 위젯"
+!endif
+!define NTKEY "Software\Google\Chrome\NativeMessagingHosts\${HOSTNAME}"
+!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
+!define STARTUP "Software\Microsoft\Windows\CurrentVersion\Run"
+Name "lens"
+OutFile "setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\${ID}"
+SetCompressor /SOLID lzma
+SetCompressorDictSize 16
+!define MUI_ICON "lens.ico"
+!define MUI_UNICON "lens.ico"
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\app\Lens.exe"
+!define MUI_FINISHPAGE_TEXT "시작 메뉴에서 lens를 열 수 있습니다. Chrome 확장은 선택 기능입니다. 앱 설정에서 설치 방법을 확인하세요."
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "Korean"
+
+!macro CheckClosed
+  SetRegView 64
+  SetShellVarContext current
+  System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\LensWidgets.App.Running")p.r1'
+  ${If} $1 != 0
+    System::Call 'kernel32::CloseHandle(p r1)'
+    MessageBox MB_ICONEXCLAMATION "트레이에서 lens를 종료한 후 다시 실행해 주세요." /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
+Function .onInit
+  !insertmacro CheckClosed
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Windows 11 x64가 필요합니다." /SD IDOK
+    Abort
+  ${EndIf}
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${ID}"
+  ReadRegStr $1 HKCU "${NTKEY}" ""
+  ${If} $1 != ""
+  ${AndIf} $1 != "$INSTDIR\app\host.json"
+    MessageBox MB_ICONSTOP "기존 Chrome 확장 연결이 다른 설치를 가리키고 있습니다." /SD IDOK
+    Abort
+  ${EndIf}
+  ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
+  ${If} $0 != ""
+  ${AndIf} $0 != "$INSTDIR"
+    Abort
+  ${EndIf}
+  IfFileExists "$INSTDIR\*.*" checkOwner ready
+  checkOwner:
+  StrCmp $0 "$INSTDIR" 0 conflict
+  IfFileExists "$INSTDIR\app\.lens-install" ready conflict
+  conflict:
+    MessageBox MB_ICONSTOP "설치 폴더에 다른 파일이 있습니다. 덮어쓰지 않았습니다." /SD IDOK
+    Abort
+  ready:
+  IfFileExists "$INSTDIR\incoming\*.*" conflict
+  IfFileExists "$INSTDIR\old\*.*" conflict
+FunctionEnd
+Function un.onInit
+  !insertmacro CheckClosed
+  ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
+  StrCmp $0 "$INSTDIR" +2 0
+  Abort
+  IfFileExists "$INSTDIR\app\.lens-install" +2 0
+  Abort
+FunctionEnd
+Section "lens"
+  SetOutPath "$INSTDIR\incoming"
+  File /r "payload\*"
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  IfFileExists "$INSTDIR\app\.lens-install" 0 switch
+  Rename "$INSTDIR\app" "$INSTDIR\old"
+  IfErrors failed
+  switch:
+  Rename "$INSTDIR\incoming" "$INSTDIR\app"
+  IfErrors rollback
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  IfErrors rollbacknew
+  WriteRegStr HKCU "${NTKEY}" "" "$INSTDIR\app\host.json"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "lens · 웹 위젯"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${BUILD}"
+  WriteRegStr HKCU "${UNKEY}" "Publisher" "Jihoon Lee"
+  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\app\Lens.exe"
+  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
+  IfFileExists "$SMPROGRAMS\${SHORTCUT}.lnk" +3 0
+  CreateShortcut "$SMPROGRAMS\${SHORTCUT}.lnk" "$INSTDIR\app\Lens.exe"
+  WriteRegDWORD HKCU "${UNKEY}" "OwnShortcut" 1
+  StrCpy $0 "$INSTDIR\old"
+  !include "remove.nsh"
+  Goto done
+  rollbacknew:
+  Rename "$INSTDIR\app" "$INSTDIR\incoming"
+  rollback:
+  IfFileExists "$INSTDIR\old\.lens-install" 0 failed
+  Rename "$INSTDIR\old" "$INSTDIR\app"
+  failed:
+  StrCpy $0 "$INSTDIR\incoming"
+  !include "remove.nsh"
+  Abort "설치 파일을 교체하지 못했습니다. 앱을 종료하고 다시 시도하세요."
+  done:
+SectionEnd
+
+Section "Uninstall"
+  ReadRegDWORD $1 HKCU "${UNKEY}" "OwnShortcut"
+  ${If} $1 == 1
+    Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
+  ${EndIf}
+  ReadRegStr $1 HKCU "${NTKEY}" ""
+  ${If} $1 == "$INSTDIR\app\host.json"
+    DeleteRegValue HKCU "${NTKEY}" ""
+    DeleteRegKey /ifempty HKCU "${NTKEY}"
+  ${EndIf}
+  !if "${ID}" == "LensWidgets"
+    ReadRegStr $1 HKCU "${STARTUP}" "LensDesktopWidgets"
+    ${If} $1 == '"$INSTDIR\app\Lens.exe" --tray'
+      DeleteRegValue HKCU "${STARTUP}" "LensDesktopWidgets"
+    ${EndIf}
+  !endif
+  DeleteRegKey HKCU "${UNKEY}"
+  StrCpy $0 "$INSTDIR\app"
+  !include "remove.nsh"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd

@@ -136,6 +136,7 @@ public sealed record Observation
     public DateTimeOffset? Attempted { get; init; }
     public string Error { get; init; } = "";
     public DateTimeOffset? MissedFrom { get; init; }
+    public DateTimeOffset? MissedUntil { get; init; }
     public string[] Added { get; init; } = [];
     public decimal[] Trend { get; init; } = [];
 }

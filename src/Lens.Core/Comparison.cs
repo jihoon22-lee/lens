@@ -66,7 +66,7 @@ public static partial class Comparison
                 .Select(Key).ToArray();
         }
         var now=new Observation { Last=sample,Attempted=sample.Time,Added=added, Trend=trend,
-            MissedFrom=previous.MissedFrom };
+            MissedFrom=previous.MissedFrom,MissedUntil=previous.MissedUntil };
         if(!changed) return new(now,null,false);
         bool notify = Matches(w.Rule,oldText,newText,added.Length>0) && !options.IsQuiet(TimeOnly.FromDateTime(sample.Time.LocalDateTime));
         var change=new History(w.Id,sample.Time,oldText,newText,visual?last!.Preview:null,visual?sample.Preview:null,notify);
