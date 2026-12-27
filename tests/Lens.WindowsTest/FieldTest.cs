@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -34,14 +35,20 @@ internal static class FieldTest
 
     public static async Task Sites()
     {
-        int passed = 0;
-        string[] urls = ["https://www.python.org/downloads/", "https://www.iana.org/help/example-domains"];
-        foreach (string url in urls)
+        const string heading = "[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0)";
+        const string table = "[...document.querySelectorAll('table')].find(t=>t.caption && t.clientHeight>0)";
+        var fixtures = new[]
+        {
+            ("https://www.python.org/downloads/", heading),
+            ("https://www.iana.org/help/example-domains", heading),
+            ("https://www.w3.org/WAI/tutorials/tables/one-header/", table)
+        };
+        using var pool = new Renderer(Profile);
+        var selected = new List<(Widget Widget, Reading Expected)>();
+        foreach (var (url, target) in fixtures)
         {
             try
             {
-                using var pool = new Renderer(Profile);
-                Widget widget;
                 using (var surf = new RenderSurface())
                 {
                     await surf.Start(await pool.EnvironmentAsync());
@@ -49,34 +56,47 @@ internal static class FieldTest
                     await Task.Delay(500);
                     var control = new PageTools(surf.Page);
                     await control.Attach();
-                    Console.WriteLine(new Uri(url).Host + " " + await control.Eval("""
-                        ({title:document.title.slice(0,80), headings:[...document.querySelectorAll('h1')].map(h=>[h.clientWidth,h.clientHeight]),
-                        status:performance.getEntriesByType('navigation')[0]?.responseStatus})
-                        """));
-                    if (!(await control.Eval("[...document.querySelectorAll('h1')].some(h=>h.clientHeight>0)")).GetBoolean())
-                        throw new Exception("page has no visible heading");
-                    const string heading = "[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0)";
-                    await control.Eval(heading + ".scrollIntoView({block:'center',behavior:'instant'});true");
+                    if (!(await control.Eval("!!(" + target + ")")).GetBoolean())
+                        throw new Exception("no matching public example");
+                    await control.Eval(target + ".scrollIntoView({block:'center',behavior:'instant'});true");
                     await control.Eval("LensPick.begin()");
-                    await FirstRun.Pick(surf.Page, heading);
+                    var levels = (await control.Eval("""
+                        (element => {
+                          const r=element.getBoundingClientRect();
+                          let hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                          for(let n=0;hit && n<12;n++,hit=hit.parentElement) if(hit===element)return n;
+                          return -1;
+                        })(
+                        """ + target + ")")).GetInt32();
+                    if (levels < 0)
+                        throw new Exception("target covered");
+                    await FirstRun.Pick(surf.Page, target, levels);
                     await Task.Delay(700);
                     var selection = await control.Take();
-                    if (selection?.Ready != true)
+                    if (selection?.Ready != true || !(await control.Locate(selection.Anchor!)).Ready)
                         throw new Exception("selection missing");
-                    Console.WriteLine($"Target {selection.Anchor!.Tag} of kind {selection.Anchor.Kind}, matched before closing: {(await control.Locate(selection.Anchor)).Ready}");
-                    widget = new Widget { Name = "heading", Url = url, Target = selection.Anchor! };
+                    if (target == table && (selection.Reading!.Rows.Length == 0 || selection.Reading.Headers.Length == 0))
+                        throw new Exception("empty public table");
+                    selected.Add((new Widget { Name = "field test", Url = url, Target = selection.Anchor! }, selection.Reading!));
                 }
-                await Task.Delay(1500);
-                var shot = (await pool.RefreshPage([widget])).Single();
-                if (shot.Sample == null)
-                    throw new Exception(shot.Error);
-                Console.WriteLine($"{new Uri(url).Host} reopened and rendered {shot.Sample.Reading.Kind}");
-                passed++;
             }
             catch (Exception e) { Console.Error.WriteLine($"{new Uri(url).Host}: {e.Message}"); }
         }
-        if (passed != urls.Length)
-            throw new Exception($"Only {passed} sites were confirmed");
+        if (selected.Count != fixtures.Length)
+            throw new Exception($"Only {selected.Count} sites were confirmed");
+        await Task.Delay(1500);
+        await Task.WhenAll(selected.Select(async pair =>
+        {
+            var shot = (await pool.RefreshPage([pair.Widget])).Single();
+            if (shot.Sample == null)
+                throw new Exception(shot.Error);
+            var result = shot.Sample.Reading;
+            if (!(pair.Expected with { Clip = result.Clip }).SameContent(result))
+                throw new Exception("different selection after closing the source");
+            Console.WriteLine($"{new Uri(pair.Widget.Url).Host} matched {result.Kind}, {result.Rows.Length} rows, {result.Headers.Length} columns");
+        }));
+        if (pool.PeakSurfaces != 2 || pool.Navigations != fixtures.Length)
+            throw new Exception("expected grouped concurrency of two");
     }
 
     public static async Task Soak(int minutes)

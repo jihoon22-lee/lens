@@ -67,7 +67,7 @@ internal static class FirstRun
         Console.WriteLine("Widget and screen snap, mixed DPI geometry, click-through and pinning OK");
     }
 
-    internal static async Task Pick(CoreWebView2 page, string target)
+    internal static async Task Pick(CoreWebView2 page, string target, int parents = 0)
     {
         var json = await page.ExecuteScriptAsync("(()=>{const r=(" + target + ").getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()");
         var coords = JsonSerializer.Deserialize<double[]>(json)!;
@@ -89,6 +89,9 @@ internal static class FirstRun
                     buttons = type == "mousePressed" ? 1 : 0,
                     clickCount = 1
                 }));
+        for (var step = 0; step < parents; step++)
+            await page.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
+                JsonSerializer.Serialize(new { type = "keyDown", key = "=", code = "Equal", windowsVirtualKeyCode = 187 }));
         foreach (string type in new[] { "keyDown", "keyUp" })
             await page.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
                 JsonSerializer.Serialize(new
