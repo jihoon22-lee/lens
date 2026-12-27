@@ -40,6 +40,9 @@ internal static class Program
                     case ["--first-run-sweep"]:
                         await UiTest.RepeatFirstRun();
                         break;
+                    case ["--load", var widgets, var minutes]:
+                        await FieldTest.Soak(int.Parse(minutes), int.Parse(widgets));
+                        break;
                     case ["--soak", var count]:
                         await FieldTest.Soak(int.Parse(count));
                         break;
@@ -107,7 +110,7 @@ internal static class Program
         foreach (var shot in shots)
             if (shot.Sample?.Reading.Text.EndsWith("석") != true)
                 throw new Exception(shot.Error);
-        if (shots.Length != 10 || pool.Navigations != 1)
+        if (shots.Length != 10 || pool.Navigations != 1 || pool.Captures != 1 || shots.Any(s => s.Sample != shots[0].Sample))
             throw new Exception("batch failed");
         var pages = Enumerable.Range(1, 3).Select(j => pool.RefreshPage([widget with { Url = url + "?demo=" + j }]));
         var parallel = await Task.WhenAll(pages);

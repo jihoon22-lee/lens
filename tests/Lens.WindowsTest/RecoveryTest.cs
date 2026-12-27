@@ -147,6 +147,9 @@ internal static class RecoveryTest
                 site.Mode = mode;
                 await space.RefreshOne(widget);
                 var state = space.Last(widget.Id);
+                var failures = mode switch { Page.Unavailable => 1, Page.Offline => 2, _ => 0 };
+                if (state.NetworkFailures != failures)
+                    throw new Exception($"Incorrect backoff for {mode}: {state.NetworkFailures} / {state.Error}");
                 if (state.Last != initial.Last || state.Error.Length == 0 || state.Attempted <= initial.Attempted || alerts != 0)
                     throw new Exception($"Lost last known good sample after {mode}");
             }
@@ -199,6 +202,14 @@ internal static class RecoveryTest
             var cancelled = await resumed.Renderer.RefreshPage([widget], _ => false);
             if (cancelled.Length != 0 || resumed.Renderer.Navigations != count)
                 throw new Exception("cancelled batch started a navigation");
+            var twin = widget with { Id = Guid.NewGuid() };
+            resumed.AddOrEdit(twin);
+            var captures = resumed.Renderer.Captures;
+            var shared = resumed.RefreshVisible();
+            resumed.AddOrEdit(twin with { Paused = true });
+            await shared;
+            if (resumed.Renderer.Captures != captures + 1 || resumed.Last(twin.Id).Attempted != null)
+                throw new Exception("Individual cancellation dropped a shared read or overwrote a paused widget");
             site.Mode = Page.Duplicate;
             await resumed.RefreshOne(widget);
             if (resumed.Find(widget.Id)!.Target.CanRefresh || resumed.Last(widget.Id).Last?.Reading.Text != "17")

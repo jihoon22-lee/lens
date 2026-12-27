@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace Lens.Desktop.Browser;
 
-internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false);
+internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false, bool Transient = false);
 
 internal sealed class Renderer(string folder) : IDisposable
 {
@@ -42,32 +42,43 @@ internal sealed class Renderer(string folder) : IDisposable
     bool disposed;
     public int PeakSurfaces { get; private set; }
     public int Navigations { get; private set; }
+    public int Captures { get; private set; }
 
-    public async Task<Refresh[]> RefreshPage(IReadOnlyList<Widget> batch, Func<Guid, bool>? current = null)
+    public async Task<Refresh[]> RefreshPage(IReadOnlyList<Widget> batch, Func<Guid, bool>? current = null,
+        CancellationToken cancellation = default)
     {
-        batch = batch.Where(w => !w.DirectOnly).ToArray();
-        if (batch.Count == 0)
+        bool Needed(Widget w) => !disposed && !cancellation.IsCancellationRequested && (current?.Invoke(w.Id) ?? true);
+        var waiting = batch.Where(w => !w.DirectOnly && Needed(w)).ToDictionary(w => w.Id);
+        if (waiting.Count == 0)
             return [];
-        var first = batch[0];
-        var results = new Dictionary<Guid, Refresh>();
-        var waiting = batch.ToDictionary(w => w.Id);
+        var first = waiting.Values.First();
+        var results = new List<Refresh>();
         var details = new Dictionary<Guid, string>();
-        bool Needed(Guid id) => !disposed && (current?.Invoke(id) ?? true);
-        await capacity.WaitAsync();
+        // One document and viewport per batch. Share only exact targets, never a projected row or rule.
+        var groups = waiting.Values.GroupBy(w => JsonSerializer.Serialize(w.Target, Wire.Json))
+            .Select(g => g.ToArray()).ToArray();
+        void Finish(Widget w, Snapshot? sample, string error = "", bool ambiguous = false, bool transient = false)
+        {
+            if (waiting.Remove(w.Id) && Needed(w))
+                results.Add(new(w.Id, sample, error, ambiguous, transient));
+        }
+        bool acquired = false;
         RenderSurface? surface = null;
         try
         {
-            if (!waiting.Keys.Any(Needed))
+            await capacity.WaitAsync(cancellation);
+            acquired = true;
+            if (!waiting.Values.Any(Needed))
                 return [];
             surface = new RenderSurface();
             running.Add(surface);
             PeakSurfaces = Math.Max(PeakSurfaces, running.Count);
-            await surface.Start(await EnvironmentAsync());
-            if (!waiting.Keys.Any(Needed))
+            await surface.Start(await EnvironmentAsync().WaitAsync(cancellation));
+            if (!waiting.Values.Any(Needed))
                 return [];
             Navigations++;
-            await surface.Navigate(first.Url, first.Target.Viewport[0], first.Target.Viewport[1]);
-            await Task.Delay(400);
+            await surface.Navigate(first.Url, first.Target.Viewport[0], first.Target.Viewport[1], cancellation);
+            await Task.Delay(400, cancellation);
             var tools = new PageTools(surface.Page);
             await tools.Attach();
             var timer = Stopwatch.StartNew();
@@ -77,73 +88,86 @@ internal sealed class Renderer(string folder) : IDisposable
                     throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
                 if ((await tools.Eval("Array.from(document.querySelectorAll('input[type=password]')).some(x=>x.getClientRects().length>0)")).GetBoolean())
                     throw new LensException("로그인이 필요합니다. 원본에서 확인하세요.");
-                foreach (var w in waiting.Values.ToArray())
+                foreach (var group in groups)
                 {
-                    if (!Needed(w.Id))
-                    {
-                        waiting.Remove(w.Id);
+                    cancellation.ThrowIfCancellationRequested();
+                    foreach (var stale in group.Where(w => !Needed(w)))
+                        waiting.Remove(stale.Id);
+                    var activeGroup = group.Where(w => waiting.ContainsKey(w.Id)).ToArray();
+                    if (activeGroup.Length == 0)
                         continue;
-                    }
-                    bool Ambiguous(PickResult pick)
+                    var target = group[0].Target;
+                    bool Ready(PickResult pick)
                     {
-                        if (pick.Error != "ambiguous")
-                            return false;
-                        results[w.Id] = new(w.Id, null, "같은 조건의 항목이 여러 개입니다. 영역을 다시 선택하세요.", true);
-                        waiting.Remove(w.Id);
-                        return true;
-                    }
-                    var a = await tools.Locate(w.Target);
-                    if (Ambiguous(a))
-                        continue;
-                    if (!a.Ready || !Comparison.Compatible(w, a.Reading!))
-                    {
-                        details[w.Id] = a.Error switch
+                        if (pick.Ready)
+                            return true;
+                        foreach (var item in activeGroup)
                         {
-                            "loading" => "내용이 아직 로딩 중입니다. 잠시 후 다시 확인하세요.",
-                            "schema" => "표의 구조나 열 제목이 달라졌습니다. 원본을 확인하세요.",
-                            "covered" => "다른 창이나 안내가 영역을 가리고 있습니다. 원본을 확인하세요.",
-                            "private" => "입력란이나 외부 프레임이 겹칩니다. 다시 선택하세요.",
-                            "size" => "영역이 너무 큽니다. 범위를 줄여 주세요.",
-                            _ when a.Ready => "표의 행이나 열을 확인할 수 없습니다. 원본을 확인하세요.",
-                            _ => "같은 영역을 확인할 수 없습니다. 원본을 확인하거나 다시 선택하세요."
-                        };
-                        continue;
+                            if (pick.Error == "ambiguous")
+                                Finish(item, null, "같은 조건의 항목이 여러 개입니다. 영역을 다시 선택하세요.", ambiguous: true);
+                            else
+                                details[item.Id] = Explain(pick.Error);
+                        }
+                        return false;
                     }
-                    details.Remove(w.Id);
-                    await Task.Delay(120);
-                    var b = await tools.Locate(w.Target);
-                    if (!Needed(w.Id) || Ambiguous(b) || !b.Ready || !a.Reading!.SameContent(b.Reading!))
+                    var a = await tools.Locate(target);
+                    if (!Ready(a))
+                        continue;
+                    var eligible = activeGroup.Where(w => Comparison.Compatible(w, a.Reading!)).ToArray();
+                    foreach (var w in activeGroup)
+                        details[w.Id] = eligible.Contains(w) ? "선택한 내용이 계속 바뀝니다. 범위를 조정해 보세요." : Explain("schema");
+                    if (eligible.Length == 0)
+                        continue;
+                    await Task.Delay(120, cancellation);
+                    var b = await tools.Locate(target);
+                    if (!eligible.Any(Needed) || !Ready(b) || !a.Reading!.SameContent(b.Reading!))
                         continue;
                     var image = await surface.Capture(b.Reading!.Clip);
-                    var c = await tools.Locate(w.Target);
-                    if (Ambiguous(c) || !c.Ready || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
+                    Captures++;
+                    var c = await tools.Locate(target);
+                    if (!Ready(c) || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
                         continue;
-                    results[w.Id] = new(w.Id, Images.Make(b.Reading, image), "");
-                    waiting.Remove(w.Id);
+                    var sample = await Task.Run(() => Images.Make(b.Reading, image), cancellation);
+                    foreach (var w in eligible)
+                        Finish(w, sample);
                 }
                 if (waiting.Count != 0)
-                    await Task.Delay(400);
+                    await Task.Delay(400, cancellation);
             }
-            foreach (var w in waiting.Values)
-                results[w.Id] = new(w.Id, null, details.GetValueOrDefault(w.Id) ?? "선택한 내용이 계속 바뀝니다. 범위를 조정해 보세요.");
+            foreach (var w in waiting.Values.ToArray())
+                Finish(w, null, details.GetValueOrDefault(w.Id) ?? Explain(null));
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return []; }
         catch (Exception ex)
         {
-            foreach (var w in waiting.Values)
-                results[w.Id] = new(w.Id, null, Error(ex));
+            foreach (var w in waiting.Values.ToArray())
+                Finish(w, null, Error(ex), transient: ex is NetworkFailure or TimeoutException);
         }
         finally
         {
-            if (surface != null && running.Remove(surface))
-                surface.Dispose();
-            capacity.Release();
+            try
+            {
+                if (surface != null && running.Remove(surface))
+                    surface.Dispose();
+            }
+            finally { if (acquired) capacity.Release(); }
         }
-        return results.Values.ToArray();
+        return results.ToArray();
     }
+
+    static string Explain(string? error) => error switch
+    {
+        "loading" => "내용이 아직 로딩 중입니다. 잠시 후 다시 확인하세요.",
+        "schema" => "표의 구조나 열 제목이 달라졌습니다. 원본을 확인하세요.",
+        "covered" => "다른 창이나 안내가 영역을 가리고 있습니다. 원본을 확인하세요.",
+        "private" => "입력란이나 외부 프레임이 겹칩니다. 다시 선택하세요.",
+        "size" => "영역이 너무 큽니다. 범위를 줄여 주세요.",
+        _ => "같은 영역을 확인할 수 없습니다. 원본을 확인하거나 다시 선택하세요."
+    };
 
     public static string Error(Exception ex) => ex switch
     {
-        LensException => ex.Message,
+        LensException or NetworkFailure => ex.Message,
         WebView2RuntimeNotFoundException => "Microsoft Edge WebView2 Runtime이 필요합니다.",
         TimeoutException => "갱신 시간이 초과됐습니다. 다시 시도하세요.",
         _ => "페이지를 읽지 못했습니다. 원본을 확인하세요."

@@ -13,6 +13,7 @@ internal sealed class Workspace : IDisposable
     readonly Dictionary<Guid, Observation> observations = [];
     readonly Dictionary<Guid, long> versions = [];
     readonly HashSet<Guid> busy = [];
+    readonly Dictionary<Guid, CancellationTokenSource> pending = [];
     readonly HashSet<Guid> retryAfterResume = [];
     DateTimeOffset lastTick = DateTimeOffset.MinValue;
     public Options Options { get; private set; }
@@ -49,11 +50,17 @@ internal sealed class Workspace : IDisposable
         Options = next;
         SettingsChanged?.Invoke();
     }
+    void Invalidate(Guid id)
+    {
+        versions[id] = versions.GetValueOrDefault(id) + 1;
+        if (pending.Remove(id, out var source) && !pending.ContainsValue(source))
+            source.Cancel();
+    }
     void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true)
     {
         Store.Save(w, observation, history);
         if (invalidate)
-            versions[w.Id] = versions.GetValueOrDefault(w.Id) + 1;
+            Invalidate(w.Id);
         widgets[w.Id] = w;
         if (observation != null)
             observations[w.Id] = observation;
@@ -90,7 +97,7 @@ internal sealed class Workspace : IDisposable
         Store.Delete(id);
         widgets.Remove(id);
         observations.Remove(id);
-        versions[id] = versions.GetValueOrDefault(id) + 1;
+        Invalidate(id);
         Changed?.Invoke(id);
     }
     public Guid Duplicate(Widget w)
@@ -116,7 +123,7 @@ internal sealed class Workspace : IDisposable
         Options = backup.Options;
         foreach (var w in backup.Widgets)
         {
-            versions[w.Id] = versions.GetValueOrDefault(w.Id) + 1;
+            Invalidate(w.Id);
             widgets[w.Id] = w;
             observations[w.Id] = Store.Last(w.Id);
             Changed?.Invoke(w.Id);
@@ -170,7 +177,7 @@ internal sealed class Workspace : IDisposable
             observations[w.Id] = Schedule.AfterInterruption(w, Last(w.Id), now);
             if (!busy.Contains(w.Id))
                 continue;
-            versions[w.Id] = versions.GetValueOrDefault(w.Id) + 1;
+            Invalidate(w.Id);
             retryAfterResume.Add(w.Id);
         }
         _ = Refresh(available);
@@ -185,58 +192,67 @@ internal sealed class Workspace : IDisposable
     }
     async Task RefreshBatch(Widget[] batch)
     {
+        using var source = new CancellationTokenSource();
         var expected = batch.ToDictionary(w => w.Id, w => versions.GetValueOrDefault(w.Id));
         foreach (var w in batch)
         {
             busy.Add(w.Id);
+            pending[w.Id] = source;
             Changed?.Invoke(w.Id);
         }
         try
         {
             bool Current(Guid id) => !closed && widgets.ContainsKey(id) && expected[id] == versions.GetValueOrDefault(id);
-            var results = await Renderer.RefreshPage(batch, Current);
+            var results = await Renderer.RefreshPage(batch, Current, source.Token);
             if (closed)
                 return;
             var completed = DateTimeOffset.UtcNow;
+            var updates = new Dictionary<Guid, Assessment>();
             foreach (var result in results)
             {
                 var id = result.Id;
                 if (!Current(id) || Find(id) is not { } w)
                     continue;
                 var state = Last(id);
-                try
+                if (result.Sample is { } good)
                 {
-                    if (result.Sample is { } good)
-                    {
-                        var update = Comparison.Observe(w, state, good, Options);
-                        Set(w, update.Observation with
-                        {
-                            Attempted = completed
-                        }, update.Change, false);
-                        if (update.Notify && update.Change != null)
-                            Notify?.Invoke(w, update.Change);
-                    }
-                    else
-                        Set(result.Ambiguous ? w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true } : w, state with
-                        {
-                            Attempted = completed,
-                            Error = result.Error
-                        }, invalidate: false);
+                    var update = Comparison.Observe(w, state, good, Options);
+                    updates[id] = update with { Observation = update.Observation with { Attempted = completed } };
                 }
-                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or System.Security.Cryptography.CryptographicException)
+                else
                 {
-                    observations[id] = state with
+                    if (result.Ambiguous)
                     {
-                        Attempted = DateTimeOffset.UtcNow,
-                        Error = "마지막 결과를 저장하지 못했습니다."
-                    };
+                        var locked = w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true };
+                        widgets[id] = locked;
+                        Store.Save(locked);
+                    }
+                    updates[id] = new(state with
+                    {
+                        Attempted = completed,
+                        Error = result.Error,
+                        NetworkFailures = result.Transient ? Math.Min(3, state.NetworkFailures + 1) : 0
+                    }, null, false);
                 }
             }
+            var saved = await Store.SaveReadings(updates, Current);
+            foreach (var id in saved)
+                observations[id] = updates[id].Observation;
+            foreach (var id in saved)
+                if (updates[id] is { Notify: true, Change: { } change } && Current(id))
+                    Notify?.Invoke(widgets[id], change);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            foreach (var w in batch)
+                if (!closed && widgets.ContainsKey(w.Id) && versions.GetValueOrDefault(w.Id) == expected[w.Id])
+                    observations[w.Id] = Last(w.Id) with { Attempted = DateTimeOffset.UtcNow, Error = "마지막 결과를 저장하지 못했습니다." };
         }
         finally
         {
             foreach (var w in batch)
             {
+                pending.Remove(w.Id);
                 busy.Remove(w.Id);
                 if (!closed)
                     Changed?.Invoke(w.Id);
@@ -282,6 +298,8 @@ internal sealed class Workspace : IDisposable
     {
         closed = true;
         timer.Stop();
+        foreach (var source in pending.Values.Distinct().ToArray())
+            source.Cancel();
         Renderer.Dispose();
         Store.Dispose();
     }

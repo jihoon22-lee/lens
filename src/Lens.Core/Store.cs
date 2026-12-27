@@ -67,6 +67,7 @@ public sealed class Store : IDisposable
     public IEnumerable<Widget> Widgets() => Read<Widget>("SELECT config FROM widgets ORDER BY rowid");
     public Observation Last(Guid id) => Read<Observation>("SELECT data FROM samples WHERE id=$id", id).SingleOrDefault() ?? new();
     public Options Settings() => Read<Options>("SELECT data FROM settings").SingleOrDefault() ?? new();
+    public long HistoryRevision { get; private set; }
     public IReadOnlyList<History> History(Guid? id = null) =>
         Read<History>(id.HasValue ? "SELECT data FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50" :
             "SELECT data FROM history ORDER BY seq DESC LIMIT 100", id);
@@ -95,13 +96,49 @@ public sealed class Store : IDisposable
         {
             if (change.WidgetId != widget.Id)
                 throw new InvalidDataException();
-            Write("INSERT INTO history(id,data) VALUES($id,$data)", tx, widget.Id, Encode(change));
-            Write("DELETE FROM history WHERE id=$id AND seq NOT IN (SELECT seq FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50)", tx, widget.Id);
+            Append(tx, widget.Id, Encode(change));
         }
         tx.Commit();
+        if (change != null)
+            HistoryRevision++;
     }
-    public void Delete(Guid id) => Write("DELETE FROM widgets WHERE id=$id", null, id);
-    public void ClearHistory() => Write("DELETE FROM history", null);
+    void Append(SqliteTransaction tx, Guid id, byte[] change)
+    {
+        Write("INSERT INTO history(id,data) VALUES($id,$data)", tx, id, change);
+        Write("DELETE FROM history WHERE id=$id AND seq NOT IN (SELECT seq FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50)", tx, id);
+    }
+
+    // Only immutable snapshots and DPAPI go off-thread. Resume on the owner thread
+    // to discard stale reads and commit a page without racing edits or re-saving layout.
+    public async Task<Guid[]> SaveReadings(IReadOnlyDictionary<Guid, Assessment> updates, Func<Guid, bool> current)
+    {
+        if (updates.Count == 0)
+            return [];
+        var encoded = await Task.Run(() => updates.Select(pair =>
+        {
+            var (id, update) = pair;
+            if (update.Change != null && update.Change.WidgetId != id)
+                throw new InvalidDataException();
+            return (id, sample: Encode(update.Observation), change: update.Change == null ? null : Encode(update.Change));
+        }).ToArray());
+        var valid = encoded.Where(item => current(item.id)).ToArray();
+        if (valid.Length == 0)
+            return [];
+        using var tx = db.BeginTransaction();
+        foreach (var item in valid)
+        {
+            Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, item.id, item.sample);
+            if (item.change != null)
+                Append(tx, item.id, item.change);
+        }
+        tx.Commit();
+        if (valid.Any(x => x.change != null))
+            HistoryRevision++;
+        return valid.Select(item => item.id).ToArray();
+    }
+
+    public void Delete(Guid id) { Write("DELETE FROM widgets WHERE id=$id", null, id); HistoryRevision++; }
+    public void ClearHistory() { Write("DELETE FROM history", null); HistoryRevision++; }
     public byte[] Export() => Encode(new Backup(1, Settings(), Widgets().ToArray()));
     public Backup PreviewBackup(byte[] bytes)
     {

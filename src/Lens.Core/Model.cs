@@ -181,6 +181,7 @@ public sealed record Observation
     public Snapshot? Last { get; init; }
     public DateTimeOffset? Attempted { get; init; }
     public string Error { get; init; } = "";
+    public int NetworkFailures { get; init; }
     public DateTimeOffset? MissedFrom { get; init; }
     public DateTimeOffset? MissedUntil { get; init; }
     public string[] Added { get; init; } = [];
