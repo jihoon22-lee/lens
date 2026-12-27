@@ -1,0 +1,334 @@
+export type Kind = 'value' | 'list' | 'area'
+export type Rect = { x: number; y: number; width: number; height: number }
+export type Anchor = {
+  v: 1
+  tag: string
+  path: string
+  attrs: Record<string, string>
+  label: string
+  title: string
+  rowKey: string
+  column: string
+  headers: string[]
+  parentId: string
+  kind: Kind
+  region: number[] | null
+  viewport: number[]
+  keyColumn?: string
+  scope?: string
+  classes?: string[]
+  numeric?: boolean
+  // Pixel offsets from a uniquely identifiable element when a crop spans siblings.
+  offset?: number[] | null
+}
+export type Reading = {
+  clip: Rect
+  text: string
+  headers: string[]
+  rows: string[][]
+  kind: Kind
+  caption: string
+}
+export type Result = { error: string } | { reading: Reading; anchor: Anchor }
+const blocks = 'article,section,figure,aside,li,tr,main,form,fieldset,[role=region],[role=listitem]'
+const priorities = ['id', 'data-testid', 'data-id', 'data-key', 'itemprop', 'aria-label', 'name']
+const forbidden =
+  'input,textarea,select,[contenteditable]:not([contenteditable=false]),iframe,object,embed,video,audio,[data-lens-menu]'
+const norm = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim().slice(0, 250) || ''
+const words = (el: Element | null | undefined) =>
+  el ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
+const tags = (el: Element) => el.localName.toLowerCase()
+function painted(el: Element) {
+  const r = el.getBoundingClientRect()
+  const css = getComputedStyle(el)
+  return (
+    r.width >= 2 &&
+    r.height >= 2 &&
+    css.visibility === 'visible' &&
+    css.display !== 'none' &&
+    css.opacity !== '0'
+  )
+}
+export function visible(el: Element) {
+  return painted(el) && !el.closest('[hidden],[aria-hidden=true]')
+}
+export function eligible(el: Element | null): el is Element {
+  return !!el && !el.closest(forbidden) && el !== document.documentElement && visible(el)
+}
+function stableValue(s: string | null) {
+  if (!s || s.length > 100 || /[0-9a-f]{14,}|^:r\d+:$|[0-9]{9,}/i.test(s)) return ''
+  return s
+}
+function cssPath(el: Element) {
+  const parts: string[] = []
+  for (let p: Element | null = el; p && p !== document.body && parts.length < 10; p = p.parentElement) {
+    const tag = tags(p)
+    const id = stableValue(p.id)
+    if (id) {
+      parts.unshift(tag + '#' + CSS.escape(id))
+      break
+    }
+    let index = 1
+    for (let prev = p.previousElementSibling; prev; prev = prev.previousElementSibling)
+      if (tags(prev) === tag) index++
+    parts.unshift(tag + ':nth-of-type(' + index + ')')
+  }
+  return parts.join('>') || 'body'
+}
+function contextTitle(el: Element) {
+  const block = el.closest(blocks) || el.parentElement
+  const head = block?.querySelector('caption,legend,figcaption,h1,h2,h3,h4,h5,h6,[role=heading]')
+  if (head && head !== el && !head.contains(el) && !el.contains(head)) return words(head)
+  if (block?.matches('table,ul,ol') || el.matches('table,ol,ul')) {
+    const nearby = (el.closest('table,ul,ol') || block)?.previousElementSibling
+    if (nearby?.matches('h1,h2,h3,h4,h5,h6,[role=heading]')) return words(nearby)
+  }
+  return ''
+}
+function label(el: Element) {
+  const ref = el.getAttribute('aria-labelledby')
+  if (ref) {
+    const text = ref
+      .split(/\s+/)
+      .map((id) => document.getElementById(id))
+      .filter((node) => node && node !== el && !node.contains(el))
+      .map(words)
+      .join(' ')
+    if (text) return norm(text)
+  }
+  const prev = el.previousElementSibling
+  if (
+    prev &&
+    prev.matches('label,dt,strong,b,span,small,h1,h2,h3,h4,h5,h6') &&
+    !/\d/.test(words(prev)) &&
+    words(prev).length <= 64
+  )
+    return words(prev)
+  return ''
+}
+function tableData(el: Element, expected?: Anchor) {
+  const table = el.closest('table')
+  if (!table) return { rowKey: '', keyColumn: '', column: '', headers: [] as string[] }
+  const heading =
+    table.tHead?.rows[table.tHead.rows.length - 1] ||
+    (table.rows[0]?.matches(':has(> th:not([scope=row])):not(:has(> td))') ? table.rows[0] : null)
+  const headers = heading ? Array.from(heading.cells).slice(0, 30).map(words) : []
+  const cell = el.closest('td,th') as HTMLTableCellElement | null
+  const row = el.closest('tr')
+  const key =
+    row && row !== heading
+      ? expected?.keyColumn
+        ? row.cells[headers.indexOf(expected.keyColumn)]
+        : row.querySelector<HTMLTableCellElement>(':scope > th[scope="row"]') || row.cells[0]
+      : null
+  return {
+    rowKey: words(key),
+    keyColumn: key ? headers[key.cellIndex] || '' : '',
+    column: cell ? headers[cell.cellIndex] || '' : '',
+    headers: el.matches('table,thead,tbody,tr') ? headers : [],
+    ambiguous:
+      headers.length > 0 &&
+      (new Set(headers).size !== headers.length ||
+        headers.some((x) => !x) ||
+        !!heading?.querySelector('[colspan]:not([colspan="1"])')),
+  }
+}
+function kindOf(el: Element, region: boolean): Kind {
+  if (region || el.matches('svg,canvas,img,picture')) return 'area'
+  if (el.matches('table,tbody,thead,tr,ol,ul,[role=list]')) return 'list'
+  if (!words(el) || el.querySelector('svg,canvas')) return 'area'
+  return 'value'
+}
+function ancestorId(el: Element) {
+  return stableValue(el.parentElement?.closest('[id]')?.id ?? '')
+}
+// A repeated component can have an identity on its wrapper, not on its amount.
+function componentKey(el: Element) {
+  const parent = el.parentElement?.closest('[data-id],[data-key],[data-testid]')
+  if (!parent) return ''
+  for (const name of ['data-id', 'data-key', 'data-testid']) {
+    const value = stableValue(parent.getAttribute(name))
+    if (value) return name + '=' + value
+  }
+  return ''
+}
+function classHints(el: Element) {
+  return Array.from(el.classList)
+    .filter(
+      (c) =>
+        /^[A-Za-z][-_a-zA-Z]{2,60}$/.test(c) &&
+        !/^(?:is-|has-|js-|ng-|css-|active$|visible$|hidden$|selected$|red$|green$)/i.test(c),
+    )
+    .slice(0, 3)
+}
+function looksNumeric(el: Element) {
+  return /^[^\d]*[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[^\d]*$/.test(words(el))
+}
+export function describe(el: Element, rect?: Rect): Anchor {
+  const r = el.getBoundingClientRect()
+  const attrs: Record<string, string> = {}
+  for (const k of priorities) {
+    const v = stableValue(el.getAttribute(k))
+    if (v) attrs[k] = v
+  }
+  const { rowKey, keyColumn, column, headers } = tableData(el)
+  const kind = kindOf(el, !!rect)
+  return {
+    v: 1,
+    tag: tags(el),
+    path: cssPath(el),
+    attrs,
+    label: label(el),
+    title: contextTitle(el),
+    parentId: ancestorId(el),
+    scope: componentKey(el),
+    classes: classHints(el),
+    kind,
+    rowKey,
+    keyColumn,
+    column,
+    headers,
+    numeric: kind === 'value' && looksNumeric(el),
+    region: rect
+      ? [(rect.x - r.x) / r.width, (rect.y - r.y) / r.height, rect.width / r.width, rect.height / r.height]
+      : null,
+    viewport: [innerWidth, innerHeight],
+  }
+}
+
+// A path is a hint. It may become the next product or a different row after a reorder.
+export function locate(a: Anchor): Element | null {
+  if (a.v !== 1 || !/^[a-z][a-z0-9-]{0,59}$/.test(a.tag) || !['area', 'value', 'list'].includes(a.kind))
+    return null
+  const all = document.getElementsByTagName(a.tag)
+  if (all.length > 15000) return null
+  let match: Element | null = null
+  const exactKeys = priorities.filter((k) => Object.hasOwn(a.attrs, k))
+  for (const el of all) {
+    if (exactKeys.some((k) => el.getAttribute(k) !== a.attrs[k])) continue
+    if (a.parentId && a.parentId !== ancestorId(el)) continue
+    if (a.scope && a.scope !== componentKey(el)) continue
+    if (a.rowKey || a.column || a.headers.length) {
+      const ctx = tableData(el, a)
+      if (ctx.ambiguous || (a.keyColumn && a.keyColumn !== ctx.keyColumn)) continue
+      if (a.rowKey && ctx.rowKey !== a.rowKey) continue
+      if (a.column && ctx.column !== a.column) continue
+      if (a.headers.length && !a.headers.every((h) => ctx.headers.includes(h))) continue
+    }
+    if (a.label && a.label !== label(el)) continue
+    if (a.title && a.title !== contextTitle(el)) continue
+    if (!eligible(el) || kindOf(el, !!a.region || !!a.offset) !== a.kind) continue
+    if (a.numeric && !looksNumeric(el)) continue
+    const identified = exactKeys.length || (a.rowKey && a.column)
+    const hasClass = a.classes?.some((c) => el.classList.contains(c))
+    if (!identified && a.classes?.length && !hasClass) continue
+    const context =
+      identified ||
+      a.rowKey ||
+      a.column ||
+      a.headers.length ||
+      a.title ||
+      a.label ||
+      a.scope ||
+      a.parentId ||
+      hasClass
+    if (
+      !context &&
+      !(
+        all.length === 1 &&
+        ['h1', 'canvas', 'svg', 'table', 'ul', 'ol', 'main', 'article', 'img'].includes(a.tag)
+      )
+    )
+      continue
+    // Never use a matching nth-of-type path to break a tie after an insertion.
+    if (match) return null
+    match = el
+  }
+  return match
+}
+
+export function regionRect(el: Element, a: Anchor): Rect {
+  const r = el.getBoundingClientRect()
+  if (a.offset) {
+    const [x, y, width, height] = a.offset
+    return { x: r.left + x, y: r.top + y, width, height }
+  }
+  const [left, top, width, height] = a.region || [0, 0, 1, 1]
+  return {
+    x: r.x + left * r.width,
+    y: r.y + top * r.height,
+    width: r.width * width,
+    height: r.height * height,
+  }
+}
+function list(el: Element): string[][] {
+  if (el.matches('ul,ol,[role=list]'))
+    return Array.from(el.children)
+      .filter(visible)
+      .slice(0, 100)
+      .map((x) => [words(x)])
+  const rows =
+    el instanceof HTMLTableRowElement
+      ? [el]
+      : Array.from(el.querySelectorAll(':scope > tbody > tr,:scope > tr'))
+  const values: string[][] = []
+  for (const row of rows) {
+    if (values.length === 100) break
+    if (!visible(row) || row.closest('thead') || (!row.querySelector('td') && !el.matches('tr'))) continue
+    values.push(Array.from(row.querySelectorAll(':scope > td,:scope > th')).slice(0, 30).map(words))
+  }
+  return values
+}
+export function read(el: Element, a: Anchor): Result {
+  if (!eligible(el)) return { error: 'missing' }
+  if (a.offset) {
+    // If a spanning crop has reflowed, a pixel displacement is no longer evidence
+    // that the neighboring elements occupy the same area.
+    const box = el.getBoundingClientRect()
+    if (Math.abs(a.offset[4] - box.width) > 2 || Math.abs(a.offset[5] - box.height) > 2)
+      return { error: 'missing' }
+  }
+  const r = regionRect(el, a)
+  if (r.width < 2 || r.height < 2 || r.width > 4096 || r.height > 4096 || r.width * r.height > 6000000)
+    return { error: 'size' }
+  // Overlays can be siblings, and aria-hidden does not make a field invisible.
+  const sensitive = Array.from(document.querySelectorAll(forbidden))
+  if (
+    sensitive.some((x) => {
+      if (x.hasAttribute('data-lens-menu') || !painted(x)) return false
+      const b = x.getBoundingClientRect()
+      return b.right > r.x && b.left < r.x + r.width && b.bottom > r.y && b.top < r.y + r.height
+    })
+  )
+    return { error: 'private' }
+  if (!a.offset) {
+    const x = r.x + r.width / 2,
+      y = r.y + r.height / 2
+    if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+      const surface = document.elementFromPoint(x, y)
+      if (surface && !el.contains(surface) && !surface.contains(el)) return { error: 'covered' }
+    }
+  }
+  const clip = {
+    x: Math.round(r.x + scrollX),
+    y: Math.round(r.y + scrollY),
+    width: Math.round(r.width),
+    height: Math.round(r.height),
+  }
+  const rows = a.kind === 'list' ? list(el) : []
+  const text = a.kind === 'value' ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
+  const headers = tableData(el, a).headers
+  return {
+    anchor: a,
+    reading: {
+      clip,
+      kind: a.kind,
+      text,
+      headers,
+      rows,
+      caption:
+        [...new Set([a.title, a.rowKey, a.column || a.label].filter(Boolean))].join(' · ').slice(0, 120) ||
+        (norm(el.getAttribute('aria-label')) || norm(document.title) || location.hostname).slice(0, 120),
+    },
+  }
+}

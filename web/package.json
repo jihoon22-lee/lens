@@ -5,13 +5,17 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "test": "playwright test"
+    "test": "playwright test",
+    "format": "prettier --write src tests store/assets.mjs build.mjs playwright.config.ts",
+    "check:format": "prettier --check src tests store/assets.mjs build.mjs playwright.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
+    "@resvg/resvg-js": "2.6.2",
     "@types/chrome": "0.3.10",
     "@types/node": "24.19.5",
     "esbuild": "0.28.2",
+    "prettier": "3.10.3",
     "typescript": "5.9.3"
   }
 }

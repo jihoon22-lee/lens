@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Lens.Core/Lens.Core.csproj" />
+    <Project Path="src/Lens.Desktop/Lens.Desktop.csproj" />
+    <Project Path="src/Lens.Host/Lens.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lens.Test/Lens.Test.csproj" />
+    <Project Path="tests/Lens.WindowsTest/Lens.WindowsTest.csproj" />
+  </Folder>
+</Solution>

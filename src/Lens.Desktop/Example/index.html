@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>나의 첫 위젯 · lens 예제</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f0f4fa;color:#152338;font:15px/1.5 "Segoe UI","Malgun Gothic",sans-serif}
+main{max-width:980px;margin:36px auto;padding:0 28px}
+header{padding:16px 0 22px}
+small{color:#006e5e;font-weight:700;letter-spacing:.06em}
+h1{font-size:27px;letter-spacing:-1px;margin:.4em 0}
+p{margin:0;color:#596980}
+section{display:grid;grid-template-columns:1fr 1.3fr;gap:18px}
+article{background:white;border-radius:18px;padding:24px;border:1px solid #dee6f0;box-shadow:0 4px 10px #16375905}
+h2{font-size:16px;margin:0 0 10px}
+#free{color:#087e6c;font-size:42px;letter-spacing:-1.6px;font-weight:700}
+#chart{grid-column:1/-1}
+svg{width:100%;height:130px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 10px;border-top:1px solid #e7edf4}
+th{font-size:13px;color:#637187;background:#f8fafd}
+td:last-child{font-weight:700;color:#047363}
+footer{margin:20px 0;font-size:13px;color:#5f6d80}
+@media(max-width:660px){section{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<header><small>LENS &nbsp; / &nbsp; 체험 페이지</small><h1>바탕화면에 한 조각을 놓아 보세요</h1>
+<p>‘영역 선택’을 누르고 숫자나 표를 클릭하세요. 그래프의 일부분을 드래그해도 됩니다.</p></header>
+<section>
+<article id="rooms"><h2>오늘의 남은 좌석</h2><span id="free">12석</span><p>한빛 도서관 · 열람실</p></article>
+<article id="book"><h2>스터디룸 예약</h2><table id="meeting"><thead><tr><th>이름</th><th>시간</th><th>상태</th></tr></thead>
+<tbody><tr><td>소나무</td><td>14:00</td><td id="pine">마감</td></tr><tr><td>자작나무</td><td>16:00</td><td>가능</td></tr>
+<tr><td>단풍나무</td><td>17:00</td><td>마감</td></tr></tbody></table></article>
+<article id="chart"><h2>시간별 이용 현황</h2>
+<svg id="graph" viewBox="0 0 820 130" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+<path stroke="#d1deee" d="M0 30H820 M0 65H820 M0 100H820"/>
+<path id="fill" fill="#afe8d8" opacity=".65"/><path id="line" fill="none" stroke="#008576" stroke-width="3" stroke-linejoin="round"/></svg></article>
+</section>
+<footer>실제 예약과 관계없는 예제입니다. 가상 값은 1분마다 바뀝니다.</footer></main>
+<script>
+function update(){
+ const t=Math.floor(Date.now()/60000)
+ document.querySelector('#free').textContent=(7+(t*3)%21)+'석'
+ document.querySelector('#pine').textContent=t%2?'마감':'가능'
+ const d=Array.from({length:21},(_,i)=>(i?'L':'M')+i*41+' '+(10+Math.round(100*(.5+.32*Math.sin((i+t)/2)+.13*Math.cos((i+t)*.75))))).join(' ')
+ document.querySelector('#line').setAttribute('d',d)
+ document.querySelector('#fill').setAttribute('d',d+'L820 130H0Z')
+}
+update();setInterval(update,60000)
+</script></body></html>

@@ -1,0 +1,207 @@
+import { expect, test, Page } from '@playwright/test'
+import type { picker } from '../src/picker'
+import type { Anchor, Result } from '../src/anchor'
+declare global {
+  interface Window {
+    LensPick: typeof picker
+  }
+}
+async function start(page: Page, content: string) {
+  await page.setContent(
+    '<style>body{margin:110px 50px;font:24px sans-serif}table td,th{padding:16px}</style>' + content,
+  )
+  await page.addScriptTag({ path: 'dist/picker.js' })
+  await page.evaluate(() => window.LensPick.begin())
+}
+async function finish(page: Page) {
+  await page.keyboard.press('Enter')
+  const r = await page.waitForFunction(() => window.LensPick.take())
+  return (await r.jsonValue()) as Extract<Result, { anchor: Anchor }>
+}
+async function resolve(page: Page, a: Anchor) {
+  return await page.evaluate((a) => window.LensPick.resolve(a), a)
+}
+test('changes in the right labeled card survive reorder; missing labels are not reassigned', async ({
+  page,
+}) => {
+  const one = '<article><h2>Train</h2><span>20</span></article>'
+  const two = '<article><h2>Car</h2><span>30</span></article>'
+  await start(page, one + two)
+  await page.locator('span').first().click()
+  const { anchor, reading } = await finish(page)
+  expect(reading.text).toBe('20')
+  await page.evaluate(() => {
+    document.body.innerHTML =
+      '<div>ad</div><article><h2>Car</h2><span>20</span></article><article><h2>Train</h2><span>12</span></article>'
+  })
+  expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '12' } })
+  await page.evaluate(() => document.querySelectorAll('article')[1].remove())
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+test('match both the row key and heading even if the order changes', async ({ page }) => {
+  await start(
+    page,
+    '<table><tr><th>업체</th><th>가격</th></tr><tr><td>A</td><td>15</td></tr><tr><td>B</td><td>25</td></tr></table>',
+  )
+  await page.getByText('15').click()
+  const data = await finish(page)
+  expect(data.anchor).toMatchObject({ column: '가격', rowKey: 'A' })
+  await page.evaluate(
+    () =>
+      (document.querySelector('table')!.innerHTML =
+        '<tr><th>업체</th><th>재고</th><th>가격</th></tr><tr><td>B</td><td>12</td><td>23</td></tr><tr><td>A</td><td>2</td><td>19</td></tr>'),
+  )
+  expect(await resolve(page, data.anchor)).toMatchObject({ reading: { text: '19' } })
+})
+test('ambiguous replacement is rejected even at the old position', async ({ page }) => {
+  await start(page, '<section><h2>Tennis</h2><b>Full</b></section>')
+  await page.locator('b').click()
+  const data = await finish(page)
+  await page.evaluate(() => {
+    const section = document.querySelector('section')!
+    section.after(section.cloneNode(true))
+  })
+  expect(await resolve(page, data.anchor)).toEqual({ error: 'missing' })
+})
+test('select a table without a header in the data rows and move up/down', async ({ page }) => {
+  await start(
+    page,
+    '<table id="hours"><thead><tr><th>시간</th><th>공석</th></tr></thead><tbody><tr><td>08:00</td><td>7</td></tr></tbody></table>',
+  )
+  await page.getByText('08:00').click()
+  for (const k of ['=', '-', '=', '=', '=']) await page.keyboard.press(k)
+  const { reading } = await finish(page)
+  expect(reading).toMatchObject({ headers: ['시간', '공석'], rows: [['08:00', '7']], kind: 'list' })
+})
+test('drag inside a chart and nudge, recalculate after resize', async ({ page }) => {
+  await start(page, '<canvas id="chart" width="500" height="200"></canvas>')
+  await page.mouse.move(100, 140)
+  await page.mouse.down()
+  await page.mouse.move(200, 190)
+  await page.mouse.up()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Shift+ArrowDown')
+  const { reading, anchor } = await finish(page)
+  expect(reading).toMatchObject({ text: '', kind: 'area', clip: { x: 101, y: 140, width: 100, height: 51 } })
+  await page.evaluate(() => (document.querySelector('canvas')!.style.width = '250px'))
+  expect(await resolve(page, anchor)).toMatchObject({ reading: { clip: { width: 50 } } })
+})
+test('picking does not trigger clicks or submit forms; cancel never returns content', async ({ page }) => {
+  await start(
+    page,
+    '<form><input type=password value="not-for-lens"><button onclick="window.name=\'clicked\'">action</button></form>',
+  )
+  await page.getByText('action').click()
+  await page.keyboard.press('=')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(120)
+  expect(await page.evaluate(() => [window.LensPick.take(), window.name])).toEqual([null, ''])
+  await page.keyboard.press('Escape')
+  expect(await (await page.waitForFunction(() => window.LensPick.take())).jsonValue()).toEqual({
+    error: 'cancelled',
+  })
+})
+test('the identity column may move on either side of the selected cell', async ({ page }) => {
+  await start(page, '<table><tr><th>이름</th><th>상태</th></tr><tr><td>제주</td><td>열림</td></tr></table>')
+  await page.getByText('열림').click()
+  const { anchor } = await finish(page)
+  expect(anchor.keyColumn).toBe('이름')
+  await page.evaluate(
+    () =>
+      (document.querySelector('table')!.innerHTML =
+        '<tr><th>상태</th><th>이름</th></tr><tr><td>제주</td><td>다른 행</td></tr><tr><td>마감</td><td>제주</td></tr>'),
+  )
+  expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '마감' } })
+  await page.evaluate(() => (document.querySelectorAll('th')[1].textContent = '상태'))
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+test('class and wrapper hints distinguish repeated components; loading placeholders are not readings', async ({
+  page,
+}) => {
+  const item = (id: string, value: string) =>
+    '<div data-key="' + id + '"><span class="qty">' + value + '</span><span class="rank">23</span></div>'
+  await start(page, item('a', '4') + item('b', '5'))
+  await page.getByText('5', { exact: true }).click()
+  const { anchor } = await finish(page)
+  await page.evaluate((html) => (document.body.innerHTML = html), item('b', '8') + item('a', '5'))
+  expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '8' } })
+  await page.evaluate(() => (document.querySelector('.qty')!.textContent = 'loading…'))
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+  await page.evaluate((html) => (document.body.innerHTML = html), item('a', '5'))
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+test('do not capture a private field floating over a sibling', async ({ page }) => {
+  await start(page, '<h1>Admin</h1><div id="notice" style="height:50px">ready</div>')
+  await page.locator('#notice').click()
+  const { anchor } = await finish(page)
+  await page.evaluate(() => {
+    const box = document.querySelector('#notice')!.getBoundingClientRect()
+    const input = document.createElement('input')
+    input.setAttribute('aria-hidden', 'true')
+    input.style.cssText = 'position:fixed;top:' + box.top + 'px;left:' + box.left + 'px'
+    document.body.append(input)
+  })
+  expect(await resolve(page, anchor)).toEqual({ error: 'private' })
+})
+test('do not accept a different unlabelled div after all peers have disappeared', async ({ page }) => {
+  await start(page, '<div>10</div><div>20</div>')
+  await page.getByText('10', { exact: true }).click()
+  const { anchor } = await finish(page)
+  await page.evaluate(() => document.querySelector('div')!.remove())
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+test('page-dispatched input cannot confirm a selection', async ({ page }) => {
+  await start(page, '<button id="plain">choose</button>')
+  await page.evaluate(() => {
+    const rect = document.querySelector('button')!.getBoundingClientRect()
+    for (const type of ['pointerdown', 'pointerup'])
+      document.dispatchEvent(new PointerEvent(type, { clientX: rect.left + 4, clientY: rect.top + 4 }))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  })
+  await page.waitForTimeout(100)
+  expect(await page.evaluate(() => window.LensPick.take())).toBeNull()
+  await page.getByText('choose').click()
+  expect((await finish(page)).reading.text).toBe('choose')
+})
+test('the selected content must remain unchanged through preview', async ({ page }) => {
+  await start(page, '<div id="target">50</div>')
+  await page.locator('#target').click()
+  await page.keyboard.press('Enter')
+  await page.evaluate(() => (document.querySelector('#target')!.textContent = 'other'))
+  expect(await (await page.waitForFunction(() => window.LensPick.take())).jsonValue()).toEqual({
+    error: 'changed',
+  })
+})
+test('a crop crossing siblings follows a stable element through an ad insertion', async ({ page }) => {
+  await start(
+    page,
+    '<div id="label" style="height:48px;width:160px">A</div><div id="price" style="height:50px">20</div>',
+  )
+  await page.mouse.move(60, 120)
+  await page.mouse.down()
+  await page.mouse.move(172, 200)
+  await page.mouse.up()
+  const { reading, anchor } = await finish(page)
+  expect(anchor.offset).toBeTruthy()
+  expect(reading.kind).toBe('area')
+  await page.evaluate(() =>
+    document.body.insertAdjacentHTML('afterbegin', '<div style="height:120px">ad</div>'),
+  )
+  expect(await resolve(page, anchor)).toMatchObject({
+    reading: { clip: { x: 60, y: 240, width: 112, height: 80 } },
+  })
+  await page.evaluate(() => (document.querySelector<HTMLElement>('#label')!.style.width = '90px'))
+  expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
+})
+test('a modal covering an otherwise unchanged control prevents capture', async ({ page }) => {
+  await start(page, '<span id="quantity">28</span>')
+  await page.locator('#quantity').click()
+  const { anchor } = await finish(page)
+  await page.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="dialog" style="position:fixed;inset:0;background:white">Consent</div>',
+    ),
+  )
+  expect(await resolve(page, anchor)).toEqual({ error: 'covered' })
+})

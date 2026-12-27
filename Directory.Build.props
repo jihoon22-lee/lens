@@ -5,7 +5,9 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
+    <SatelliteResourceLanguages>ko;en</SatelliteResourceLanguages>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <UseSharedCompilation>false</UseSharedCompilation>
+    <DefineConstants Condition="'$(LensQA)'=='true'">$(DefineConstants);LENS_QA</DefineConstants>
   </PropertyGroup>
 </Project>

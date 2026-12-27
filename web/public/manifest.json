@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "lens · 웹 조각 보내기",
+  "version": "0.1.0",
+  "version_name": "개발 빌드",
+  "description": "선택한 웹 조각을 이 PC의 lens 바탕화면 위젯으로 보냅니다.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_title": "lens에 보낼 영역 선택"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuJ4dC0N25IOTo5k6QlTW3zJzInxgff3N145sZYKusCRdgGejE6GHTxI5TMcHuU0Oq/Y/zscQGYJ0xXSxgYuj7qmJBpHKyXs6rRLVRkW+ikKv4QhrwH3+tmXHB1p5sE6J23jQeWGWVGbfoOVyM3TGHmZdthpDx+Bk2Xy+FrpeLce3frVRuKCFT7HvKR+yAB51Xc+WSdrHe3qCs5wf+0+1mibH8oPtjCdi244ZTSMmzWhmtxBV2AvVKsjmL5G+Bu4IXaoaTT+yGLQ464p2x32iBPozmCpwBEsAd8GTm6d7bGur2a4TkV/d/YTd3AteUwZZkgy1UEvRABLeJYUj361H6wIDAQAB",
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

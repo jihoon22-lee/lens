@@ -5,11 +5,17 @@
     <SelfContained>true</SelfContained>
     <OutputType>WinExe</OutputType>
     <AssemblyName>Lens</AssemblyName>
+    <ApplicationIcon>../../web/dist/lens.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <RootNamespace>Lens.Desktop</RootNamespace>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../web/dist/picker.js" LogicalName="lens-picker.js" />
+    <Resource Include="../../web/dist/extension/icon128.png" Link="mark.png" />
+    <Resource Include="../../web/dist/lens.ico" Link="lens.ico" />
+    <Content Include="Example/index.html" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <ProjectReference Include="../Lens.Core/Lens.Core.csproj" />
   </ItemGroup>
