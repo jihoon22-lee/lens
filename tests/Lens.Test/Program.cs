@@ -179,7 +179,11 @@ Run("cross-language camel case contract",()=>{
     Check(anchor!.Valid() && anchor.RowKey=="7");
 });
 cases.Add(new XAttribute("tests",cases.Elements().Count()),new XAttribute("failures",failures));
-if(args.Length==1)cases.Save(args[0]);
+if(args.Length==1)
+{
+    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(args[0]))!);
+    cases.Save(args[0]);
+}
 Console.WriteLine($"{cases.Elements().Count()} scenarios, {failures} failures");
 return failures;
 

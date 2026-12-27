@@ -4,9 +4,12 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
 using Lens.Core;
 using Lens.Desktop;
 using Lens.Desktop.Browser;
+using Lens.Desktop.Views;
 using Microsoft.Web.WebView2.Core;
 
 internal static class FieldTest
@@ -75,9 +78,13 @@ internal static class FieldTest
     {
         if(minutes<1||minutes>720)throw new ArgumentOutOfRangeException(nameof(minutes));
         string root=Directory.CreateDirectory(Path.Combine(Base,"run-"+Guid.NewGuid().ToString("N"))).FullName;
-        using var workspace=new Workspace(root);
+        Ui.Initialize();
+        using var shell=new Shell(root,false);
+        var workspace=shell.Space;
+        using var self=Process.GetCurrentProcess();
+        var environment=await workspace.Renderer.EnvironmentAsync();
         var items=Enumerable.Range(0,10).Select(i=>new Widget{
-            Name="sample "+i,Url=Wire.Demo+"?page="+i%3,Interval=1,
+            Name="sample "+i,Url=Wire.Demo+"?page="+i%3,Interval=1,Compact=i%3!=2,
             Target=(i%3) switch{
                 0=>new Anchor{Tag="span",Attrs=new(){["id"]="free"}},
                 1=>new Anchor{Tag="table",Kind="list",Attrs=new(){["id"]="meeting"}},
@@ -85,15 +92,28 @@ internal static class FieldTest
             }
         }).ToArray();
         foreach(var w in items)workspace.AddOrEdit(w);
+        var windows=Application.Current.Windows.OfType<WidgetWindow>().ToDictionary(window=>window.WidgetId);
+        if(windows.Count!=items.Length)throw new Exception("Missing desktop windows");
+        foreach(var window in windows.Values)new WindowInteropHelper(window).EnsureHandle();
+        workspace.Changed+=id=>{
+            if(!windows.TryGetValue(id,out var window))return;
+            window.Apply();
+            var body=(FrameworkElement)window.Content;
+            body.Measure(new Size(360,220));
+            body.Arrange(new Rect(0,0,360,220));
+        };
         var clock=Stopwatch.StartNew();
         var beginning=DateTimeOffset.UtcNow;
         workspace.Start();
         int failed=0;
         int[] observed=new int[items.Length];
         DateTimeOffset?[] latest=new DateTimeOffset?[items.Length];
+        int peakBrowsers=0,peakRenderers=0;
+        long peakProcessWorkingSets=0;
         do
         {
-            await Task.Delay(2000);
+            bool active=workspace.Widgets.Any(w=>workspace.IsBusy(w.Id));
+            await Task.Delay(active?250:2000);
             for(int i=0;i<items.Length;i++)
             {
                 var current=workspace.Last(items[i].Id);
@@ -104,16 +124,34 @@ internal static class FieldTest
                     latest[i]=current.Attempted;
                 }
             }
-            if(!workspace.Widgets.Any(w=>workspace.IsBusy(w.Id)))
+            self.Refresh();
+            var all=environment.GetProcessInfos();
+            int browsers=all.Count(p=>p.Kind==CoreWebView2ProcessKind.Browser);
+            int renderers=all.Count(p=>p.Kind==CoreWebView2ProcessKind.Renderer);
+            long sum=self.WorkingSet64;
+            foreach(var item in all)
             {
-                var record=new{elapsed=(int)clock.Elapsed.TotalSeconds,failed,observed,workspace.Renderer.Navigations,
-                    workspace.Renderer.PeakSurfaces,rss=Process.GetCurrentProcess().WorkingSet64,managed=GC.GetTotalMemory(false),
-                    baseline=beginning,updated=DateTimeOffset.UtcNow};
-                File.AppendAllText(Path.Combine(Base,"samples.jsonl"),JsonSerializer.Serialize(record)+"\n");
+                try
+                {
+                    using var child=Process.GetProcessById((int)item.ProcessId);
+                    sum+=child.WorkingSet64;
+                }
+                catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // A process can exit between listing it and reading the working set.
+                }
             }
+            peakBrowsers=Math.Max(peakBrowsers,browsers);
+            peakRenderers=Math.Max(peakRenderers,renderers);
+            peakProcessWorkingSets=Math.Max(peakProcessWorkingSets,sum);
+            var record=new{elapsed=Math.Round(clock.Elapsed.TotalSeconds,2),failed,observed,latest,workspace.Renderer.Navigations,
+                workspace.Renderer.PeakSurfaces,windowCount=windows.Count,rss=self.WorkingSet64,managed=GC.GetTotalMemory(false),
+                active=workspace.Widgets.Any(w=>workspace.IsBusy(w.Id)),browsers,renderers,sum,peakBrowsers,peakRenderers,
+                peakProcessWorkingSets,baseline=beginning,updated=DateTimeOffset.UtcNow};
+            File.AppendAllText(Path.Combine(Base,"samples.jsonl"),JsonSerializer.Serialize(record)+"\n");
         }while(clock.Elapsed.TotalMinutes<minutes);
-        Console.WriteLine($"Elapsed={clock.Elapsed.TotalSeconds:F1} successful={observed.Sum()} failures={failed} min per widget={observed.Min()} peak surfaces={workspace.Renderer.PeakSurfaces}");
-        if(failed>0 || observed.Min()<Math.Max(1,minutes*2/3) || workspace.Renderer.PeakSurfaces>2)
+        Console.WriteLine($"Elapsed={clock.Elapsed.TotalSeconds:F1} successful={observed.Sum()} failures={failed} min per widget={observed.Min()} peak surfaces={workspace.Renderer.PeakSurfaces} peak browsers={peakBrowsers} peak renderers={peakRenderers}");
+        if(failed>0 || observed.Min()<Math.Max(1,minutes*2/3) || workspace.Renderer.PeakSurfaces>2 || peakBrowsers!=1)
             throw new Exception("Unexpected refresh errors or gaps");
     }
 }

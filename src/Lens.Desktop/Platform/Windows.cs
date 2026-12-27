@@ -61,15 +61,28 @@ internal static class Windows
 
     public static void Move(nint hwnd,Position p,int offset=0)
     {
-        var monitor=p.Placed?Forms.Screen.FromRectangle(new(p.X,p.Y,p.Width,p.Height)):Forms.Screen.PrimaryScreen;
-        var work=(monitor??Forms.Screen.AllScreens[0]).WorkingArea;
-        var ratio=Math.Max(48,GetDpiForWindow(hwnd))/p.Dpi;
+        var monitor=(p.Placed?Forms.Screen.FromRectangle(new(p.X,p.Y,p.Width,p.Height)):Forms.Screen.PrimaryScreen)
+            ?? Forms.Screen.AllScreens[0];
+        var work=monitor.WorkingArea;
+        if(Forms.Screen.FromHandle(hwnd).DeviceName!=monitor.DeviceName)
+        {
+            // Windows reports the DPI of the monitor containing the window.
+            // Move first so that restoring a saved size uses the destination DPI.
+            SetWindowPos(hwnd,0,work.Left,work.Top,0,0,0x15);
+        }
+        var target=Placement(p,work,GetDpiForWindow(hwnd),offset);
+        SetWindowPos(hwnd,0,target.X,target.Y,target.Width,target.Height,0x14);
+    }
+
+    internal static System.Drawing.Rectangle Placement(Position p,System.Drawing.Rectangle work,double dpi,int offset)
+    {
+        var ratio=Math.Max(48,dpi)/p.Dpi;
         var width=Math.Clamp((int)Math.Round(p.Width*ratio),160,Math.Max(work.Width,160));
         var height=Math.Clamp((int)Math.Round(p.Height*ratio),84,Math.Max(work.Height,84));
         var x=p.Placed?p.X:work.Right-width-28-offset%6*26;
         var y=p.Placed?p.Y:work.Top+36+offset%6*44;
-        SetWindowPos(hwnd,0,Math.Clamp(x,work.Left,Math.Max(work.Left,work.Right-width)),
-            Math.Clamp(y,work.Top,Math.Max(work.Top,work.Bottom-height)),width,height,0x14);
+        return new(Math.Clamp(x,work.Left,Math.Max(work.Left,work.Right-width)),
+            Math.Clamp(y,work.Top,Math.Max(work.Top,work.Bottom-height)),width,height);
     }
 
     public static void Snap(nint hwnd,nint ptr,IEnumerable<nint> neighbors)

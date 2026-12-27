@@ -28,7 +28,10 @@ try
     {
         File.WriteAllBytes(path+".part",new LocalProtection().Seal(JsonSerializer.SerializeToUtf8Bytes(clip,Wire.Json)));
         File.Move(path+".part",path+".clip");
-        using var process=Process.Start(new ProcessStartInfo(app,"--inbox") { UseShellExecute=false });
+        // Have the shell open the installed GUI. It must not inherit the native
+        // messaging pipe, which is owned by this one-shot host.
+        using var process=Process.Start(new ProcessStartInfo(app,"--inbox")
+            { UseShellExecute=true,WorkingDirectory=AppContext.BaseDirectory });
         ok=process!=null;
     }
     finally

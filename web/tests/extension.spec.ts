@@ -13,10 +13,11 @@ test('Chrome action → isolated selection → native messaging transfers only t
   test.skip(process.platform!=='linux' && !windows,'Use the isolated installer test for Windows')
   if(windows)test.setTimeout(130_000)
   const root=await mkdtemp(join(tmpdir(),'lens-chrome-'))
-  const web=createServer((_,res)=>{
+  const web=createServer((request,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8')
+    const seats=request.url==='/second'?'14석':'12석'
     res.end('<style>body{padding:80px}#seats{font-size:30px;background:#8feedd;width:180px;height:60px}</style>'+
-      '<h1>Room A</h1><div id="seats">12석</div><p>NOT_IN_CLIP</p>')
+      '<h1>Room A</h1><div id="seats">'+seats+'</div><p>NOT_IN_CLIP</p>')
   })
   try {
     await new Promise<void>(resolve=>web.listen(0,'127.0.0.1',resolve))
@@ -61,9 +62,19 @@ test('Chrome action → isolated selection → native messaging transfers only t
       console.log('Waiting for the native host reply')
       await expect(tab.getByRole('status')).toContainText('미리보기',{timeout:15000})
       if(windows) {
-        console.log('Closing the source tab and verifying the installed app')
-        await context.newPage()
+        console.log('Queueing a second selection while the first preview is open')
+        const second=await context.newPage()
         await tab.close()
+        await second.goto('http://127.0.0.1:'+port+'/second')
+        const next=(await browser.send('Target.getTargets',{filter:[{type:'tab'}]})).targetInfos.find(t=>t.url===second.url())!
+        await browser.send('Extensions.triggerAction',{id,targetId:next.targetId})
+        await expect(second.locator('[data-lens-menu]')).toHaveCount(1)
+        await second.locator('#seats').click()
+        await second.keyboard.press('Enter')
+        await expect(second.getByRole('status')).toContainText('미리보기',{timeout:15000})
+        await context.newPage()
+        await second.close()
+        console.log('Both source tabs closed, verifying the installed app')
         const {stdout}=await promisify(execFile)(process.env.LENS_QA_VERIFY!,['--verify-import'],{timeout:105_000})
         expect(stdout).toContain('PASS')
         console.log(stdout)

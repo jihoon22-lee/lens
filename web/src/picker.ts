@@ -11,6 +11,7 @@ export function stillSelected() {
 }
 const msg:Record<string,string> = {
   private:'입력란·동영상·외부 프레임은 제외하고 선택하세요.',
+  covered:'위에 겹친 창을 닫은 뒤 선택하세요.',
   size:'영역을 줄이거나 작은 요소를 골라 주세요.', missing:'대상을 다시 골라 주세요.'
 }
 function createNode<K extends keyof HTMLElementTagNameMap>(tag: K, parent: Node, text?: string) {
@@ -33,6 +34,25 @@ function relativeTo(el: Element, r: Rect) {
     node = node.parentElement
   }
   return node
+}
+
+function selection(pick:Element,area?:Rect) {
+  const el=area?relativeTo(pick,area):pick
+  const anchor=describe(el,area)
+  if (!area || (el!==document.body && locate(anchor)===el))return {el,anchor}
+  // A page-sized container moves the crop as ads change the document height.
+  // Follow a real element at the pointer or inside the crop instead.
+  const candidates=[pick,target(area.x+area.width/2,area.y+area.height/2),
+    target(area.x+area.width-2,area.y+area.height-2)]
+  for(const item of candidates) {
+    if(!item || item===document.body || !eligible(item))continue
+    const r=item.getBoundingClientRect()
+    if(r.right<=area.x || r.bottom<=area.y || r.left>=area.x+area.width || r.top>=area.y+area.height)continue
+    const alternative:Anchor={...describe(item),kind:'area',numeric:false,
+      offset:[area.x-r.x,area.y-r.y,area.width,area.height,r.width,r.height]}
+    if(locate(alternative)===item)return {el:item,anchor:alternative}
+  }
+  return {el,anchor}
 }
 
 export function begin(done?: Close) {
@@ -96,8 +116,8 @@ export function begin(done?: Close) {
   const reset=act('다시','다시 선택',()=>select(null))
   function accept() {
     if (!pick) return
-    const el=area?relativeTo(pick,area):pick
-    const data=read(el,describe(el,area))
+    const {el,anchor}=selection(pick,area)
+    const data=read(el,anchor)
     if ('error' in data) {
       label.textContent=msg[data.error]
       return
@@ -154,7 +174,7 @@ export function begin(done?: Close) {
     const r=crop(clamp(e.clientX,innerWidth),clamp(e.clientY,innerHeight))
     const point=down
     down=null
-    select(r ? relativeTo(point.el,r) : point.el,r)
+    select(point.el,r)
   })
   watch('scroll',()=>{ if(area) select(null);else draw() })
   watch('keydown',e=>{

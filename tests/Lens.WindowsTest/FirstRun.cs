@@ -16,11 +16,51 @@ using Lens.Desktop.Views;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Web.WebView2.Core;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 using Win=Lens.Desktop.Platform.Windows;
 using Forms=System.Windows.Forms;
 
 internal static class FirstRun
 {
+    [DllImport("user32.dll")] static extern nint GetWindowLongPtrW(nint window,int index);
+    static void CheckPlacement(nint hwnd)
+    {
+        var second=new System.Drawing.Rectangle(-2560,-220,2560,1380);
+        var primary=new System.Drawing.Rectangle(0,0,1920,1040);
+        var last=new Position{Placed=true,Width=400,Height=200,Dpi=96,X=-2000,Y=-40};
+        var onSecond=Win.Placement(last,second,144,0);
+        if(onSecond.X!=-2000 || onSecond.Y!=-40 || onSecond.Width!=600 || onSecond.Height!=300)
+            throw new Exception("mixed scale monitor placement");
+        var recovered=Win.Placement(last,primary,120,0);
+        if(!primary.Contains(recovered)||recovered.Width!=500)throw new Exception("removed monitor");
+        var work=Forms.Screen.FromHandle(hwnd).WorkingArea;
+        var bounds=new Win.Bounds{Left=work.Left+5,Top=work.Top+7,Right=work.Left+205,Bottom=work.Top+127};
+        var ptr=Marshal.AllocHGlobal(Marshal.SizeOf<Win.Bounds>());
+        try
+        {
+            Marshal.StructureToPtr(bounds,ptr,false);
+            Win.Snap(hwnd,ptr,[]);
+            var snapped=Marshal.PtrToStructure<Win.Bounds>(ptr);
+            if(snapped.Left!=work.Left || snapped.Top!=work.Top || snapped.Width!=200 || snapped.Height!=120)
+                throw new Exception("screen edge snap");
+            var neighbor=Win.Rect(hwnd);
+            bounds=new Win.Bounds{Left=neighbor.Right+4,Top=neighbor.Top,Right=neighbor.Right+204,Bottom=neighbor.Top+80};
+            Marshal.StructureToPtr(bounds,ptr,false);
+            Win.Snap(hwnd,ptr,[hwnd]);
+            if(Marshal.PtrToStructure<Win.Bounds>(ptr).Left!=neighbor.Right)throw new Exception("widget edge snap");
+        }
+        finally{Marshal.FreeHGlobal(ptr);}
+        Win.PassThrough(hwnd,true);
+        if((GetWindowLongPtrW(hwnd,-20)&0x20)==0)throw new Exception("click-through not enabled");
+        Win.PassThrough(hwnd,false);
+        if((GetWindowLongPtrW(hwnd,-20)&0x20)!=0)throw new Exception("click-through not cleared");
+        Win.Level(hwnd,true);
+        if((GetWindowLongPtrW(hwnd,-20)&8)==0)throw new Exception("always-on-top not enabled");
+        Win.Level(hwnd,false);
+        if((GetWindowLongPtrW(hwnd,-20)&8)!=0)throw new Exception("always-on-top not cleared");
+        Console.WriteLine("Widget and screen snap, mixed DPI geometry, click-through and pinning OK");
+    }
+
     internal static async Task Pick(CoreWebView2 page,string target)
     {
         var json=await page.ExecuteScriptAsync("(()=>{const r=("+target+").getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()");
@@ -117,8 +157,7 @@ internal static class FirstRun
                 var physical=Win.Measure(hwnd,new Position());
                 if(Math.Abs(physical.Width-480*physical.Dpi/scale)>3)throw new Exception("DPI layout");
             }
-            Win.PassThrough(hwnd,true);
-            Win.PassThrough(hwnd,false);
+            CheckPlacement(hwnd);
             var before=shell.Space.Last(widget.Id).Last!.Time;
             var task=shell.Space.RefreshOne(widget);
             shell.Space.AddOrEdit(widget with{Paused=true});

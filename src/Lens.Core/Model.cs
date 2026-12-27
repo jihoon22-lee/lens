@@ -52,6 +52,7 @@ public sealed record Anchor
     public bool Numeric { get; init; }
     public string Kind { get; init; } = "value";
     public double[]? Region { get; init; }
+    public double[]? Offset { get; init; }
     public int[] Viewport { get; init; } = [1200, 800];
 
     public bool Valid() => V == 1 && Tag is {Length: > 0 and < 60} && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
@@ -61,6 +62,10 @@ public sealed record Anchor
         Classes is {Length:<=3} && Classes.All(h=>h is {Length:>0 and <=64} && !h.Any(char.IsWhiteSpace)) &&
         (Region == null || Region is [_,_,>0,>0] && Region.All(v=>v is >= -0.01 and <= 1.01) &&
             Region[0]+Region[2]<=1.01 && Region[1]+Region[3]<=1.01) &&
+        (Offset==null || Kind=="area" && Region==null &&
+            Offset is [_,_,>=2 and <=4096,>=2 and <=4096,>=2,>=2] &&
+            Offset.All(n=>n is >=-16384 and <=16384) && Offset[2]*Offset[3]<=6_000_000 &&
+            Offset[0]<Offset[4] && Offset[1]<Offset[5] && Offset[0]+Offset[2]>0 && Offset[1]+Offset[3]>0) &&
         Viewport is [>0 and <= 16384,>0 and <=16384];
 }
 

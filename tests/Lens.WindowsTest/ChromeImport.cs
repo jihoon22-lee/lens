@@ -66,18 +66,29 @@ internal static class ChromeImport
     }
     static async Task SaveAndVerify(Process app)
     {
-        await Invoke(app.Id,"위젯 추가 · lens","바탕화면에 추가");
         var db=Path.Combine(Data,"board.sqlite");
+        await Invoke(app.Id,"위젯 추가 · lens","바탕화면에 추가");
+        await WaitFor(()=>{
+            if(!File.Exists(db))return false;
+            using var store=new Store(db,new LocalProtection());
+            return store.Widgets().Count()==1;
+        },"first widget");
+        await Invoke(app.Id,"위젯 추가 · lens","바탕화면에 추가");
         await WaitFor(()=>File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data,"inbox"),"*.clip").Any(),"save");
         using(var store=new Store(db,new LocalProtection()))
         {
-            var widget=store.Widgets().Single();
-            var sample=store.Last(widget.Id).Last!;
-            if (new Uri(widget.Url).Host!="127.0.0.1" || widget.Target.Attrs["id"]!="seats" ||
-                sample.Reading.Text!="12석" || sample.Reading.Clip.Width!=180 || sample.Reading.Clip.Height!=60)
-                throw new Exception("Unexpected Windows import");
-            var bitmap=Lens.Desktop.Browser.Images.Bitmap(sample.Image);
-            if(bitmap.PixelWidth!=3*bitmap.PixelHeight)throw new Exception("Uncropped image");
+            var widgets=store.Widgets().ToDictionary(w=>new Uri(w.Url).AbsolutePath);
+            if(widgets.Count!=2)throw new Exception("Incorrect number of imported widgets");
+            foreach(var (path,expected) in new[]{("/","12석"),("/second","14석")})
+            {
+                var widget=widgets[path];
+                var sample=store.Last(widget.Id).Last!;
+                if (new Uri(widget.Url).Host!="127.0.0.1" || widget.Target.Attrs["id"]!="seats" ||
+                    sample.Reading.Text!=expected || sample.Reading.Clip.Width!=180 || sample.Reading.Clip.Height!=60)
+                    throw new Exception("Unexpected Windows import");
+                var bitmap=Lens.Desktop.Browser.Images.Bitmap(sample.Image);
+                if(bitmap.PixelWidth!=3*bitmap.PixelHeight)throw new Exception("Uncropped image");
+            }
         }
         await Invoke(app.Id,"lens","설정");
         await Invoke(app.Id,"lens","lens 종료");

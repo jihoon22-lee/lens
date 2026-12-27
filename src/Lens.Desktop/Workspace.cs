@@ -55,6 +55,7 @@ internal sealed class Workspace : IDisposable
         if(invalidate) versions[w.Id]=versions.GetValueOrDefault(w.Id)+1;
         widgets[w.Id]=w;
         if(observation!=null)observations[w.Id]=observation;
+        if(invalidate)PlanNextTick();
         Changed?.Invoke(w.Id);
     }
     public void AddOrEdit(Widget w, Snapshot? initial=null,bool reset=false)
@@ -99,6 +100,17 @@ internal sealed class Workspace : IDisposable
         SettingsChanged?.Invoke();
         Tick();
     }
+    void PlanNextTick()
+    {
+        if(closed || !timer.IsEnabled)return;
+        // A constant ten-second tick can add almost ten seconds to every one-minute
+        // cycle. Wake near the first due time and keep widgets on a page together.
+        var now=DateTimeOffset.UtcNow;
+        var next=widgets.Values.Where(w=>!busy.Contains(w.Id))
+            .Select(w=>Schedule.Next(w,Last(w.Id))).Min();
+        var delay=next==null ? 10000 : Math.Clamp(Math.Ceiling((next.Value-now).TotalMilliseconds),200,10000);
+        timer.Interval=TimeSpan.FromMilliseconds(delay);
+    }
     void Tick()
     {
         if(closed) return;
@@ -118,6 +130,7 @@ internal sealed class Workspace : IDisposable
         }
         lastTick=now;
         _=Refresh(widgets.Values.Where(w=>Schedule.Next(w,Last(w.Id))<=now));
+        PlanNextTick();
     }
     public void Resume()
     {
@@ -133,6 +146,7 @@ internal sealed class Workspace : IDisposable
             retryAfterResume.Add(w.Id);
         }
         _=Refresh(available);
+        PlanNextTick();
     }
     public Task RefreshOne(Widget w)=>Find(w.Id) is {} latest ? Refresh([latest]):Task.CompletedTask;
     public Task RefreshVisible()=>Refresh(widgets.Values.Where(w=>!w.Paused));
@@ -149,6 +163,7 @@ internal sealed class Workspace : IDisposable
         {
             var results=await Renderer.RefreshPage(batch);
             if(closed)return;
+            var completed=DateTimeOffset.UtcNow;
             foreach(var result in results)
             {
                 var id=result.Id;
@@ -159,10 +174,10 @@ internal sealed class Workspace : IDisposable
                     if(result.Sample is {} good)
                     {
                         var update=Comparison.Observe(w,state,good,Options);
-                        Set(w,update.Observation,update.Change,false);
+                        Set(w,update.Observation with {Attempted=completed},update.Change,false);
                         if(update.Notify && update.Change!=null)Notify?.Invoke(w,update.Change);
                     }
-                    else Set(w,state with{Attempted=DateTimeOffset.UtcNow,Error=result.Error},invalidate:false);
+                    else Set(w,state with{Attempted=completed,Error=result.Error},invalidate:false);
                 }
                 catch(Exception ex)when(ex is Microsoft.Data.Sqlite.SqliteException or IOException or System.Security.Cryptography.CryptographicException)
                 {
@@ -176,6 +191,7 @@ internal sealed class Workspace : IDisposable
             if(!closed && retryAfterResume.Count>0)
                 _=Refresh(batch.Where(w=>retryAfterResume.Remove(w.Id))
                     .Select(w=>Find(w.Id)).OfType<Widget>().Where(w=>!w.Paused));
+            PlanNextTick();
         }
     }
     public static string Time(DateTimeOffset? moment)=>moment?.LocalDateTime.ToString("MM.dd HH:mm")??"기록 없음";

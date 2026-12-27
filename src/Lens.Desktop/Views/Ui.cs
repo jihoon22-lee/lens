@@ -171,7 +171,7 @@ internal static class Ui
         async Task Go()
         {
             try{await action();}
-            catch(Exception ex){Warn(owner,Renderer.Error(ex));}
+            catch(Exception ex){if(owner==null || owner.IsVisible)Warn(owner,Renderer.Error(ex));}
         }
         _=Go();
     }

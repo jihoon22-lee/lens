@@ -5,6 +5,8 @@ export type Anchor = {
   label: string; title: string; rowKey: string; column: string; headers: string[]
   parentId: string; kind: Kind; region: number[] | null; viewport: number[]
   keyColumn?: string; scope?: string; classes?: string[]; numeric?: boolean
+  // Pixel offsets from a uniquely identifiable element when a crop spans siblings.
+  offset?: number[] | null
 }
 export type Reading = {
   clip: Rect; text: string; headers: string[]; rows: string[][]; kind: Kind; caption: string
@@ -155,7 +157,7 @@ export function locate(a: Anchor): Element | null {
     }
     if (a.label && a.label !== label(el)) continue
     if (a.title && a.title !== contextTitle(el)) continue
-    if (!eligible(el) || kindOf(el, !!a.region) !== a.kind) continue
+    if (!eligible(el) || kindOf(el, !!a.region || !!a.offset) !== a.kind) continue
     if (a.numeric && !looksNumeric(el)) continue
     const identified = exactKeys.length || (a.rowKey && a.column)
     const hasClass = a.classes?.some(c=>el.classList.contains(c))
@@ -172,6 +174,10 @@ export function locate(a: Anchor): Element | null {
 
 export function regionRect(el: Element, a: Anchor): Rect {
   const r = el.getBoundingClientRect()
+  if(a.offset){
+    const [x,y,width,height]=a.offset
+    return {x:r.left+x,y:r.top+y,width,height}
+  }
   const [left,top,width,height] = a.region || [0,0,1,1]
   return {x:r.x + left*r.width,y:r.y + top*r.height,width:r.width*width,height:r.height*height}
 }
@@ -189,6 +195,13 @@ function list(el: Element): string[][] {
 }
 export function read(el: Element, a: Anchor): Result {
   if (!eligible(el)) return {error:'missing'}
+  if (a.offset) {
+    // If a spanning crop has reflowed, a pixel displacement is no longer evidence
+    // that the neighboring elements occupy the same area.
+    const box=el.getBoundingClientRect()
+    if (Math.abs(a.offset[4]-box.width)>2 || Math.abs(a.offset[5]-box.height)>2)
+      return {error:'missing'}
+  }
   const r = regionRect(el,a)
   if (r.width < 2 || r.height < 2 || r.width > 4096 || r.height > 4096 ||
       r.width * r.height > 6000000) return {error:'size'}
@@ -199,6 +212,13 @@ export function read(el: Element, a: Anchor): Result {
     const b = x.getBoundingClientRect()
     return b.right > r.x && b.left < r.x+r.width && b.bottom > r.y && b.top < r.y+r.height
   })) return {error:'private'}
+  if (!a.offset) {
+    const x=r.x+r.width/2, y=r.y+r.height/2
+    if(x>=0 && y>=0 && x<innerWidth && y<innerHeight){
+      const surface=document.elementFromPoint(x,y)
+      if(surface && !el.contains(surface) && !surface.contains(el))return {error:'covered'}
+    }
+  }
   const clip = { x:Math.round(r.x + scrollX), y:Math.round(r.y+scrollY),
     width:Math.round(r.width),height:Math.round(r.height) }
   const rows = a.kind === 'list' ? list(el) : []

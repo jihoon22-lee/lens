@@ -11,9 +11,24 @@ internal sealed class Renderer(string folder) : IDisposable
     public async Task<CoreWebView2Environment> EnvironmentAsync()
     {
         if(active!=null)return active;
-        creating??=CoreWebView2Environment.CreateAsync(null,folder);
-        try {active=await creating;return active;}
-        finally {creating=null;}
+        if(disposed)throw new ObjectDisposedException(nameof(Renderer));
+        var pending=creating??=CreateEnvironment();
+        try {return await pending;}
+        finally {if(creating==pending)creating=null;}
+    }
+    async Task<CoreWebView2Environment> CreateEnvironment()
+    {
+        var environment=await CoreWebView2Environment.CreateAsync(null,folder).WaitAsync(TimeSpan.FromSeconds(25));
+        if(disposed)throw new ObjectDisposedException(nameof(Renderer));
+        environment.BrowserProcessExited+=BrowserExited;
+        active=environment;
+        return environment;
+    }
+    void BrowserExited(object? sender,CoreWebView2BrowserProcessExitedEventArgs e)
+    {
+        if(e.BrowserProcessExitKind!=CoreWebView2BrowserProcessExitKind.Failed || active==null || active!=sender)return;
+        active.BrowserProcessExited-=BrowserExited;
+        active=null;
     }
     readonly SemaphoreSlim capacity=new(2,2);
     readonly HashSet<RenderSurface> running=[];
@@ -86,6 +101,8 @@ internal sealed class Renderer(string folder) : IDisposable
     public void Dispose()
     {
         disposed=true;
+        if(active!=null)active.BrowserProcessExited-=BrowserExited;
+        active=null;
         foreach(var item in running)item.Dispose();
         running.Clear();
     }
