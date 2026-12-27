@@ -1,0 +1,74 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+using Lens.Core;
+using Lens.Desktop;
+
+internal static class ChromeImport
+{
+    static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    static readonly string Install=Path.Combine(Local,"Programs","LensWidgets-QA","app","Lens.exe");
+    static readonly string Data=Path.Combine(Local,"LensWidgets-QA");
+
+    // Find only the app that was launched by this isolated QA native host.
+    static Process? InstalledApp() => Process.GetProcessesByName("Lens").SingleOrDefault(p =>
+    {
+        try { return string.Equals(p.MainModule?.FileName,Install,StringComparison.OrdinalIgnoreCase); }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    });
+
+    static async Task WaitFor(Func<bool> ready,string stage)
+    {
+        var sw=Stopwatch.StartNew();
+        while(!ready())
+        {
+            if(sw.Elapsed.TotalSeconds>25)throw new Exception("Chrome import timeout at "+stage);
+            await Task.Delay(120);
+        }
+    }
+
+    static async Task Invoke(int pid,string window,string button)
+    {
+        await WaitFor(()=>{
+            var filter=new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty,pid),
+                new PropertyCondition(AutomationElement.NameProperty,window));
+            var dialog=AutomationElement.RootElement.FindFirst(TreeScope.Children,filter);
+            if(dialog==null)return false;
+            var item=dialog.FindFirst(TreeScope.Descendants,new AndCondition(
+                new PropertyCondition(AutomationElement.NameProperty,button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)));
+            if(item==null || !item.Current.IsEnabled)return false;
+            ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            return true;
+        },button);
+    }
+
+    public static async Task Verify()
+    {
+        await WaitFor(()=>InstalledApp()!=null,"native host launch");
+        using var app=InstalledApp()!;
+        await Invoke(app.Id,"위젯 추가 · lens","바탕화면에 추가");
+        var db=Path.Combine(Data,"board.sqlite");
+        await WaitFor(()=>File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data,"inbox"),"*.clip").Any(),"save");
+        using(var store=new Store(db,new LocalProtection()))
+        {
+            var widget=store.Widgets().Single();
+            var sample=store.Last(widget.Id).Last!;
+            if (new Uri(widget.Url).Host!="127.0.0.1" || widget.Target.Attrs["id"]!="seats" ||
+                sample.Reading.Text!="12석" || sample.Reading.Clip.Width!=180 || sample.Reading.Clip.Height!=60)
+                throw new Exception("Unexpected Windows import");
+            var bitmap=Lens.Desktop.Browser.Images.Bitmap(sample.Image);
+            if(bitmap.PixelWidth!=3*bitmap.PixelHeight)throw new Exception("Uncropped image");
+        }
+        await Invoke(app.Id,"lens","설정");
+        await Invoke(app.Id,"lens","lens 종료");
+        await app.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        if(app.ExitCode!=0)throw new Exception("QA app shutdown");
+        Console.WriteLine("Windows Chrome extension, native host, app preview, DPAPI observation and clean exit OK");
+    }
+}

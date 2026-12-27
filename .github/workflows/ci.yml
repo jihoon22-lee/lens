@@ -58,6 +58,10 @@ jobs:
       - run: dotnet run --project tests/Lens.Test -c Release --no-build
       - run: dotnet publish tests/Lens.WindowsTest --no-restore -c Release -o artifacts/qa
       - run: .\artifacts\qa\Lens.WindowsTest.exe
+      - run: .\artifacts\qa\Lens.WindowsTest.exe --profile-write
+      - run: .\artifacts\qa\Lens.WindowsTest.exe --profile-read
+      - run: npx playwright install --no-shell chromium
+        working-directory: web
       - name: Install NSIS if missing
         shell: pwsh
         run: |
@@ -67,7 +71,7 @@ jobs:
           "MAKENSIS=$nsis" >> $env:GITHUB_ENV
       - run: python scripts/package.py --qa
       - name: Install, verify, replace and remove
-        run: .\scripts\test-install.ps1 -Setup (Get-Item .\artifacts\qa-installer\*.exe).FullName
+        run: .\scripts\test-install.ps1 -Setup (Get-Item .\artifacts\qa-installer\*.exe).FullName -VerifyChrome .\artifacts\qa\Lens.WindowsTest.exe
   gate:
     name: Merge Gate
     runs-on: ubuntu-latest

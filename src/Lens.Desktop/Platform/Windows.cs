@@ -97,9 +97,20 @@ internal static class Windows
     }
 
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+#if LENS_QA
+    const string AutoName="LensDesktopWidgetsQA";
+#else
     const string AutoName="LensDesktopWidgets";
+#endif
     static string AutoCommand=>'"'+Environment.ProcessPath+"\" --tray";
-    public static bool Startup=>Registry.CurrentUser.OpenSubKey(RunKey)?.GetValue(AutoName) as string==AutoCommand;
+    public static bool Startup
+    {
+        get
+        {
+            using var key=Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(AutoName) as string==AutoCommand;
+        }
+    }
     public static void SetStartup(bool value)
     {
         using var key=Registry.CurrentUser.CreateSubKey(RunKey);

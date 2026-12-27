@@ -34,7 +34,7 @@ SetCompressorDictSize 16
 !macro CheckClosed
   SetRegView 64
   SetShellVarContext current
-  System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\LensWidgets.App.Running")p.r1'
+  System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\${ID}.App.Running")p.r1'
   ${If} $1 != 0
     System::Call 'kernel32::CloseHandle(p r1)'
     MessageBox MB_ICONEXCLAMATION "트레이에서 lens를 종료한 후 다시 실행해 주세요." /SD IDOK

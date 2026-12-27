@@ -24,14 +24,21 @@ try
     var directory=Directory.CreateDirectory(Path.Combine(LocalProtection.DataPath,"inbox")).FullName;
     if(Directory.EnumerateFiles(directory,"*.clip").Take(20).Count()>=20)throw new IOException();
     string path=Path.Combine(directory,Guid.NewGuid().ToString("N"));
-    File.WriteAllBytes(path+".part",new LocalProtection().Seal(JsonSerializer.SerializeToUtf8Bytes(clip,Wire.Json)));
-    File.Move(path+".part",path+".clip");
     try
     {
+        File.WriteAllBytes(path+".part",new LocalProtection().Seal(JsonSerializer.SerializeToUtf8Bytes(clip,Wire.Json)));
+        File.Move(path+".part",path+".clip");
         using var process=Process.Start(new ProcessStartInfo(app,"--inbox") { UseShellExecute=false });
         ok=process!=null;
     }
-    finally { if(!ok)File.Delete(path+".clip"); }
+    finally
+    {
+        if(!ok)
+        {
+            File.Delete(path+".part");
+            File.Delete(path+".clip");
+        }
+    }
 }
 catch(Exception ex)when(ex is not OutOfMemoryException){ok=false;}
 var response=JsonSerializer.SerializeToUtf8Bytes(new {ok});

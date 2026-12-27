@@ -9,7 +9,7 @@ internal sealed class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
-        string identity=@"Local\LensWidgets."+WindowsIdentity.GetCurrent().User!.Value;
+        string identity=@"Local\"+LocalProtection.AppId+"."+WindowsIdentity.GetCurrent().User!.Value;
         using var guard=new Mutex(true,identity,out bool first);
         using var activate=new EventWaitHandle(false,EventResetMode.AutoReset,identity+".activate");
         using var inbox=new EventWaitHandle(false,EventResetMode.AutoReset,identity+".inbox");
@@ -19,7 +19,7 @@ internal sealed class App : Application
             (importing?inbox:activate).Set();
             return 0;
         }
-        using var installing=new Mutex(false,@"Local\LensWidgets.App.Running");
+        using var installing=new Mutex(false,@"Local\"+LocalProtection.AppId+".App.Running");
         var app=new App{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         try
         {

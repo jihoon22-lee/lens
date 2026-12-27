@@ -4,10 +4,14 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {createServer} from 'node:http'
 import {AddressInfo} from 'node:net'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 
 const id='odggmmhghicmojjnipffbdgleonhkinc'
 test('Chrome action → isolated selection → native messaging transfers only the clip',async()=>{
-  test.skip(process.platform!=='linux','Test host registration lives in an isolated Linux Chrome data directory')
+  const windows=process.platform==='win32' && !!process.env.LENS_QA_VERIFY
+  test.skip(process.platform!=='linux' && !windows,'Use the isolated installer test for Windows')
+  if(windows)test.setTimeout(130_000)
   const root=await mkdtemp(join(tmpdir(),'lens-chrome-'))
   const web=createServer((_,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8')
@@ -31,7 +35,8 @@ test('Chrome action → isolated selection → native messaging transfers only t
       name:'io.github.lens.widgets',description:'lens test',path:host,type:'stdio',
       allowed_origins:['chrome-extension://'+id+'/']
     }))
-    const ext=resolve('dist/extension')
+    const ext=windows ? join(process.env.LOCALAPPDATA!,'Programs','LensWidgets-QA','app','extension') : resolve('dist/extension')
+    if(windows)expect(await readFile(join(ext,'worker.js'),'utf8')).toContain('io.github.lens.widgets_qa')
     const context=await chromium.launchPersistentContext(profile,{
       channel:'chromium',headless:true,deviceScaleFactor:1.25,
       args:['--enable-unsafe-extension-debugging','--disable-extensions-except='+ext,'--load-extension='+ext]
@@ -49,7 +54,14 @@ test('Chrome action → isolated selection → native messaging transfers only t
       await expect(tab.locator('[data-lens-menu]')).toHaveCount(1)
       await tab.locator('#seats').click()
       await tab.keyboard.press('Enter')
-      await expect(tab.getByRole('status')).toContainText('미리보기')
+      await expect(tab.getByRole('status')).toContainText('미리보기',{timeout:15000})
+      if(windows) {
+        await tab.close()
+        const {stdout}=await promisify(execFile)(process.env.LENS_QA_VERIFY!,['--verify-import'],{timeout:105_000})
+        expect(stdout).toContain('PASS')
+        console.log(stdout)
+        return
+      }
       const raw=await readFile(join(root,'received.json'),'utf8')
       const data=JSON.parse(raw)
       expect(raw).not.toContain('NOT_IN_CLIP')

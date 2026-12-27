@@ -81,7 +81,7 @@ internal sealed partial class ManagerWindow
             Row(export.Marg(right:8),import.Marg(right:8),Btn("창 위치 복구",()=>{
                 if(Ask(this,"모든 위젯을 주 화면으로 이동하고 클릭 통과와 배치 잠금을 해제할까요?"))shell.ResetPlacement();
             })));
-        var chromeKey=@"HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\io.github.lens.widgets";
+        var chromeKey=@"HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\"+LocalProtection.NativeName;
         var registered=Registry.GetValue(chromeKey,"",null) is string path && File.Exists(path);
         var extensionFolder=Path.Combine(AppContext.BaseDirectory,"extension");
         var ext=Col(Line(Txt("Chrome에서 보내기",16,"Ink",true),right:Badge(registered?"앱 연결 준비됨":"연결 정보 없음",!registered)),

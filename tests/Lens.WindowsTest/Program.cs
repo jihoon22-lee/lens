@@ -24,6 +24,7 @@ internal static class Program
                     case ["--profile-write"]:await FieldTest.ProfileCheck(true);break;
                     case ["--profile-read"]:await FieldTest.ProfileCheck(false);break;
                     case ["--sites"]:await FieldTest.Sites();break;
+                    case ["--verify-import"]:await ChromeImport.Verify();break;
                     case ["--soak",var count]:await FieldTest.Soak(int.Parse(count));break;
                     case []:await Test();break;
                     default:throw new ArgumentException("Unknown check");

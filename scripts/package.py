@@ -92,7 +92,8 @@ def main():
         for project, target in [("Lens.Desktop", payload), ("Lens.Host", root / "host")]:
             run("dotnet", "restore", "src/" + project, "--locked-mode")
             run("dotnet", "publish", "src/" + project, "-o", str(target), "-c", "Release",
-                "--no-restore", "-p:SourceRevisionId=" + commit, "-p:DebugType=None")
+                "--no-restore", "-p:SourceRevisionId=" + commit, "-p:DebugType=None",
+                "-p:LensQA=" + str(args.qa).lower(), *(["-p:Version=0.1.0"] if args.release else []))
         for path in (root / "host").glob("Lens.Native.*"):
             shutil.copy2(path, payload)
         for xml in payload.glob("Microsoft.Web.WebView2.*.xml"):
@@ -106,9 +107,20 @@ def main():
         origin = f"chrome-extension://{extid}/"
         if origin not in (ROOT / "src/Lens.Host/Program.cs").read_text(encoding="utf-8"):
             raise SystemExit("Extension identity mismatch")
-        host = dict(name="io.github.lens.widgets", description="lens desktop widget picker",
+        name = "io.github.lens.widgets"
+        if args.qa:
+            worker = extension / "worker.js"
+            source = worker.read_text(encoding="utf-8")
+            if source.count(name) != 1:
+                raise SystemExit("Unexpected Chrome receiver")
+            worker.write_text(source.replace(name, name + "_qa"), encoding="utf-8", newline="\n")
+            name += "_qa"
+        manifest["version_name"] = "0.1.0" if args.release else f"개발 빌드 {build}"
+        (extension / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
+                                                 encoding="utf-8", newline="\n")
+        host = dict(name=name, description="lens desktop widget picker",
                     path="Lens.Native.exe", type="stdio", allowed_origins=[origin])
-        (payload / "host.json").write_text(json.dumps(host,indent=2))
+        (payload / "host.json").write_text(json.dumps(host,indent=2), encoding="utf-8")
         (payload / ".lens-install").write_text(commit+"\n")
         (payload / "BUILD.json").write_text(json.dumps(dict(source=commit, platform="win-x64",
             files={f.relative_to(payload).as_posix():sha(f) for f in sorted(payload.rglob("*")) if f.is_file()}),indent=2))
