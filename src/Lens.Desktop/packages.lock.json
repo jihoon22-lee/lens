@@ -8,12 +8,6 @@
         "resolved": "1.0.4402.50",
         "contentHash": "iSd5GL/Ifyy2zhbv8u8SYpMnqeIADW4nO6b3n5kaK0OOSz15GaQS8K9YmbVyYwYR4i53d7A1IJstMlamos9Uzg=="
       },
-      "System.Security.Cryptography.ProtectedData": {
-        "type": "Direct",
-        "requested": "[10.0.16, )",
-        "resolved": "10.0.16",
-        "contentHash": "OQ//5KAkMYVd4qboo5sUKfYZW+BDprAgx7wzLNBkNXB1+hmh8u0GIglDwakZ2rEDUHpczbIipqlIfNscAPV2tw=="
-      },
       "Microsoft.Data.Sqlite": {
         "type": "Transitive",
         "resolved": "10.0.16",
