@@ -1,2 +1,144 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace Lens.Core;
-public readonly record struct Clip(double X, double Y, double Width, double Height);
+
+public static class Wire
+{
+    public const string Demo = "https://demo.lens.test/index.html";
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 18, NumberHandling = JsonNumberHandling.Strict
+    };
+    public static bool IsWeb(string? url) =>
+        url is { Length: > 0 and <= 8192 } && !url.Any(char.IsControl) &&
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "https" or "http" &&
+        u.UserInfo == "" && u.Host.Length > 0;
+    public static bool SameSite(string a, string b) =>
+        IsWeb(a) && IsWeb(b) && new Uri(a).GetLeftPart(UriPartial.Authority)
+            .Equals(new Uri(b).GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+}
+
+public readonly record struct Clip(double X, double Y, double Width, double Height)
+{
+    public bool Safe() => X >= 0 && Y >= 0 && X < 10_000_000 && Y < 10_000_000 &&
+        Width is >= 2 and <= 4096 && Height is >= 2 and <= 4096 && Width * Height <= 6_000_000;
+}
+
+public sealed record Anchor
+{
+    public int V { get; init; } = 1;
+    public string Tag { get; init; } = "";
+    public string Path { get; init; } = "";
+    public Dictionary<string, string> Attrs { get; init; } = [];
+    public string Label { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string RowKey { get; init; } = "";
+    public string Column { get; init; } = "";
+    public string[] Headers { get; init; } = [];
+    public string ParentId { get; init; } = "";
+    public string Kind { get; init; } = "value";
+    public double[]? Region { get; init; }
+    public int[] Viewport { get; init; } = [1200, 800];
+
+    public bool Valid() => V == 1 && Tag is {Length: > 0 and < 60} && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
+        Path is {Length: <= 4096} && Attrs is {Count: <= 10} && Attrs.All(p=>p.Key.Length<=32 && p.Value is {Length:<=150}) &&
+        Kind is "value" or "area" or "list" && Headers is {Length: <= 30} &&
+        Headers.All(v=>v is {Length:<=250}) && new[]{Label,Title,RowKey,Column,ParentId}.All(v=> v is {Length:<=250}) &&
+        (Region == null || Region is [_,_,>0,>0] && Region.All(v=>v is >= -0.01 and <= 1.01) &&
+            Region[0]+Region[2]<=1.01 && Region[1]+Region[3]<=1.01) &&
+        Viewport is [>0 and <= 16384,>0 and <=16384];
+}
+
+public sealed record Reading
+{
+    public Clip Clip { get; init; }
+    public string Kind { get; init; } = "value";
+    public string Text { get; init; } = "";
+    public string[] Headers { get; init; } = [];
+    public string[][] Rows { get; init; } = [];
+    public string Caption { get; init; } = "";
+    public bool Valid() => Clip.Safe() && Kind is "value" or "area" or "list" &&
+        Text is {Length: <= 250} && Caption is {Length:<=200} && Headers is {Length:<=30}
+        && Headers.All(h=>h is {Length:<=250}) && Rows is {Length:<=100} &&
+        Rows.All(row => row is {Length:<=30} && row.All(cell=>cell is {Length:<=250}));
+}
+public sealed record ImportClip(int Version, string Url, Anchor Anchor, Reading Reading, byte[] Image)
+{
+    public bool Valid() => Version == 1 && Wire.IsWeb(Url) && Anchor?.Valid()==true && Reading?.Valid()==true &&
+        Anchor.Kind == Reading.Kind && Image is {Length: > 24 and <= 6*1024*1024} && Image[0]==137 &&
+        Image.AsSpan(1,3).SequenceEqual("PNG"u8);
+}
+public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint, byte[] Preview, DateTimeOffset Time);
+
+public enum AlertType { None, Change, Appears, Disappears, AtMost, AtLeast, NewRow }
+public sealed record Alert(AlertType Mode=AlertType.None, string Term="");
+public sealed record Options
+{
+    public string Theme { get; init; } = "system";
+    public bool Quiet { get; init; }
+    public TimeOnly QuietFrom { get; init; } = new(22,0);
+    public TimeOnly QuietUntil { get; init; } = new(8,0);
+    public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
+        ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
+}
+public sealed record Position
+{
+    // Native screen pixels. Restored against the current monitor work areas.
+    public int X { get; init; }
+    public int Y { get; init; }
+    public int Width { get; init; } = 360;
+    public int Height { get; init; } = 220;
+    public double Dpi { get; init; } = 96;
+    public bool Placed { get; init; }
+    public bool Top { get; init; }
+    public bool Locked { get; init; }
+    public bool PassThrough { get; init; }
+    public bool Hidden { get; init; }
+    public double Opacity { get; init; } = 1;
+    public double Zoom { get; init; } = 1;
+}
+
+public sealed record Widget
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public required string Name { get; init; }
+    public string Group { get; init; } = "";
+    public required string Url { get; init; }
+    public required Anchor Target { get; init; }
+    public int Interval { get; init; } = 5;
+    public bool ManualOnly { get; init; }
+    public bool Paused { get; init; }
+    public bool Compact { get; init; }
+    public int[] Columns { get; init; } = [];
+    public int Limit { get; init; } = 8;
+    public Alert Rule { get; init; } = new();
+    public Position Layout { get; init; } = new();
+
+    public void Check()
+    {
+        if (!Wire.IsWeb(Url) || Target?.Valid()!=true || string.IsNullOrWhiteSpace(Name)
+            || Name.Length > 180 || Group is not {Length: <= 60} || Id==Guid.Empty ||
+            Interval is <1 or >1440 || Limit is <1 or >100 || Columns is not {Length:<=30} ||
+            Columns.Any(x=>x<0||x>=30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
+            Rule.Term is not {Length:<=128} ||
+            (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
+            || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
+            || Layout is not { Width:>=100 and <=16384, Height:>=60 and <=16384, Dpi:>=48 and <=960,
+                Opacity:>=0.3 and <=1, Zoom:>=0.25 and <=4, X:>=-200000 and <=200000,Y:>=-200000 and <=200000 })
+            throw new InvalidDataException("위젯 설정을 확인하세요. 이름, 갱신 주기, 알림 조건이 올바른지 확인해 주세요.");
+    }
+}
+
+public sealed record Observation
+{
+    public Snapshot? Last { get; init; }
+    public DateTimeOffset? Attempted { get; init; }
+    public string Error { get; init; } = "";
+    public DateTimeOffset? MissedFrom { get; init; }
+    public string[] Added { get; init; } = [];
+    public decimal[] Trend { get; init; } = [];
+}
+public sealed record History(Guid WidgetId, DateTimeOffset Time, string Before, string After,
+    byte[]? BeforePreview, byte[]? AfterPreview, bool Alert);
+public sealed record Assessment(Observation Observation, History? Change, bool Notify);
