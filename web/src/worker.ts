@@ -25,6 +25,37 @@ async function encode(blob: Blob) {
     chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)))
   return btoa(chunks.join(''))
 }
+// Chrome limits captures across all tabs in the extension. Queue the actual
+// capture and revalidate the tab, document and selection after waiting.
+let captureQueue = Promise.resolve()
+let lastCapture = 0
+function capture(windowId: number, current: () => Promise<boolean | undefined>, moved: string) {
+  const work = captureQueue.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      const wait = 550 - (Date.now() - lastCapture)
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 550)))
+      if (!(await current())) throw Error(moved)
+      lastCapture = Date.now()
+      try {
+        return await chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+      } catch (error) {
+        if (
+          attempt ||
+          !(error instanceof Error) ||
+          !error.message.includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND')
+        )
+          throw error
+        await new Promise((resolve) => setTimeout(resolve, 1050))
+      }
+    }
+  })
+  captureQueue = work.then(
+    () => {},
+    () => {},
+  )
+  return work
+}
+
 async function forward(m: Pick, s: chrome.runtime.MessageSender) {
   const tab = s.tab
   if (
@@ -69,8 +100,7 @@ async function forward(m: Pick, s: chrome.runtime.MessageSender) {
     )
   }
   const moved = '탭이나 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.'
-  if (!(await ownsPage())) throw Error(moved)
-  const screenshot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+  const screenshot = await capture(tab.windowId, ownsPage, moved)
   if (!(await ownsPage())) throw Error(moved)
   const source = await createImageBitmap(await (await fetch(screenshot)).blob())
   const kx = source.width / w,

@@ -161,6 +161,8 @@ test('Chrome action → isolated selection → native messaging transfers only t
         ].map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data))
       }, data.image)
       expect(corners).toEqual(Array(4).fill([143, 238, 221, 255]))
+      await context.newPage()
+      await manualPick()
       await manualPick()
       const manual = JSON.parse(await readFile(join(root, 'received.json'), 'utf8'))
       expect(manual).toMatchObject({
