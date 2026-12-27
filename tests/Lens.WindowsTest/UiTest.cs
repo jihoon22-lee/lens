@@ -36,6 +36,9 @@ internal static class UiTest
             board.ScheduleRefresh();
             await Task.Delay(300);
             await Shot(board,"board");
+            FirstRun.Click(board,"설정");
+            await Shot(board,"settings");
+            FirstRun.Click(board,"모든 위젯");
             board.ShowHistory(null);
             await Shot(board,"history");
             space.Configure(new Options{Theme="dark"});
@@ -44,10 +47,21 @@ internal static class UiTest
             await Shot(board,"dark");
             var backup=space.Store.PreviewBackup(space.Store.Export());
             if(backup.Widgets.Length!=2)throw new Exception("DPAPI backup");
+            await FirstRun.Run(shell);
             board.Destroy();
             Console.WriteLine("WPF library, edit, history, dark theme, DPAPI backup OK");
         }
-        finally {Directory.Delete(dir,true);}
+        finally
+        {
+            // The WebView2 subprocess releases the temporary profile asynchronously.
+            for(int retry=0;Directory.Exists(dir);retry++)
+            {
+                await Task.Delay(300);
+                try {Directory.Delete(dir,true);}
+                catch(IOException) when (retry<50) {}
+                catch(UnauthorizedAccessException) when (retry<50) {}
+            }
+        }
     }
 
     public static async Task Show(Window window,string name)

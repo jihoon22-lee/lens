@@ -1,0 +1,76 @@
+import {test,expect,chromium} from '@playwright/test'
+import {mkdtemp,writeFile,mkdir,rm,readFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {createServer} from 'node:http'
+import {AddressInfo} from 'node:net'
+
+const id='odggmmhghicmojjnipffbdgleonhkinc'
+test('Chrome action → isolated selection → native messaging transfers only the clip',async()=>{
+  test.skip(process.platform!=='linux','Test host registration lives in an isolated Linux Chrome data directory')
+  const root=await mkdtemp(join(tmpdir(),'lens-chrome-'))
+  const web=createServer((_,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    res.end('<style>body{padding:80px}#seats{font-size:30px;background:#8feedd;width:180px;height:60px}</style>'+
+      '<h1>Room A</h1><div id="seats">12석</div><p>NOT_IN_CLIP</p>')
+  })
+  try {
+    await new Promise<void>(resolve=>web.listen(0,'127.0.0.1',resolve))
+    const port=(web.address() as AddressInfo).port
+    const profile=join(root,'data')
+    const native=join(profile,'NativeMessagingHosts')
+    await mkdir(native,{recursive:true})
+    const host=join(root,'receive.py')
+    await writeFile(host,[
+      '#!/usr/bin/env python3','import struct, pathlib, sys','src=sys.stdin.buffer',
+      'length=struct.unpack("<I",src.read(4))[0]',
+      'pathlib.Path(__file__).with_name("received.json").write_bytes(src.read(length))',
+      'reply=b\'{"ok":true}\'','sys.stdout.buffer.write(struct.pack("<I",len(reply))+reply)'
+    ].join('\n'),{mode:0o700})
+    await writeFile(join(native,'io.github.lens.widgets.json'),JSON.stringify({
+      name:'io.github.lens.widgets',description:'lens test',path:host,type:'stdio',
+      allowed_origins:['chrome-extension://'+id+'/']
+    }))
+    const ext=resolve('dist/extension')
+    const context=await chromium.launchPersistentContext(profile,{
+      channel:'chromium',headless:true,deviceScaleFactor:1.25,
+      args:['--enable-unsafe-extension-debugging','--disable-extensions-except='+ext,'--load-extension='+ext]
+    })
+    try {
+      const worker=context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker')
+      await expect.poll(()=>worker.evaluate(()=>chrome.action.onClicked.hasListeners())).toBe(true)
+      const tab=context.pages()[0]
+      await tab.goto('http://127.0.0.1:'+port)
+      const browser=await context.browser()!.newBrowserCDPSession()
+      const {targetInfos}=await browser.send("Target.getTargets",{filter:[{type:"tab"}]})
+      const targetInfo=targetInfos.find(t=>t.url===tab.url())!
+      expect(targetInfo).toBeTruthy()
+      await browser.send('Extensions.triggerAction',{id,targetId:targetInfo.targetId})
+      await expect(tab.locator('[data-lens-menu]')).toHaveCount(1)
+      await tab.locator('#seats').click()
+      await tab.keyboard.press('Enter')
+      await expect(tab.getByRole('status')).toContainText('미리보기')
+      const raw=await readFile(join(root,'received.json'),'utf8')
+      const data=JSON.parse(raw)
+      expect(raw).not.toContain('NOT_IN_CLIP')
+      expect(data.anchor.attrs.id).toBe('seats')
+      expect(data.reading.text).toBe('12석')
+      const png=Buffer.from(data.image,'base64')
+      const width=png.readUInt32BE(16),height=png.readUInt32BE(20)
+      // Chrome's capture scale can differ from the emulated page's devicePixelRatio.
+      expect(width/height).toBe(3)
+      expect(width).toBeGreaterThanOrEqual(180)
+      const corners=await tab.evaluate(async data=>{
+        const image=await createImageBitmap(await (await fetch('data:image/png;base64,'+data)).blob())
+        const g=new OffscreenCanvas(image.width,image.height).getContext('2d')!
+        g.drawImage(image,0,0)
+        return [[3,3],[image.width-4,3],[3,image.height-4],[image.width-4,image.height-4]]
+          .map(([x,y])=>Array.from(g.getImageData(x,y,1,1).data))
+      },data.image)
+      expect(corners).toEqual(Array(4).fill([143,238,221,255]))
+    }finally{await context.close()}
+  }finally{
+    web.close()
+    await rm(root,{recursive:true,force:true})
+  }
+})

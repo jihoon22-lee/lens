@@ -72,6 +72,13 @@ Run("selected columns follow headings",()=>{
     var output=Comparison.Rows(table,new Reading{Headers=["count","location"],Rows=[["9","Seoul"]]});
     Check(output[0][0]=="9");
 });
+Run("selected rows keep their identity as the first column moves",()=>{
+    var table=w with {RowKeys=["C"],Rule=new(AlertType.NewRow),Target=w.Target with{Headers=["name","qty"]}};
+    var current=Value("","list") with {Reading= new Reading{Kind="list",Headers=["qty","name"],Rows=[["5","A"],["6","C"]]}};
+    Check(Comparison.Rows(table,current.Reading).Single().SequenceEqual(new[]{"C","6"}));
+    var previous=new Observation {Last=Value("","list",[["A","2"]])};
+    Check(Comparison.Observe(table,previous,current,new()).Notify);
+});
 Run("visual changes never invent numbers",()=>{
     var a=Comparison.Observe(w,new(){Last=Value("","area")},Value("","area",p:6),new());
     Check(a.Change==null && a.Observation.Trend.Length==0);

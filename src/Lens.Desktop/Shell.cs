@@ -25,6 +25,7 @@ internal sealed class Shell : IDisposable
 
     internal Shell(string directory,bool system=true)
     {
+        hidden=!system;
         folder=directory;
         Space=new Workspace(directory);
         Theme(Space.Options.Theme);
@@ -251,10 +252,10 @@ internal sealed class Shell : IDisposable
                     var sample=Images.Make(clip.Reading,clip.Image);
                     Manage();
                     var matches=Space.Widgets.Where(w=>w.Url==clip.Url && w.ManualOnly && w.Target.Kind==clip.Anchor.Kind).ToList();
-                    var editor=new ImportChoice(matches,clip,sample){Owner=manager};
-                    if(editor.ShowDialog()==true)
+                    var editor=matches.Count==0?null:new ImportChoice(matches,clip,sample){Owner=manager};
+                    if(editor==null || editor.ShowDialog()==true)
                     {
-                        var edit=editor.Update;
+                        var edit=editor?.Update;
                         EditorWindow.Preview(manager,Space,clip.Url,clip.Anchor,sample,edit,true,edit!=null);
                     }
                     File.Delete(file);

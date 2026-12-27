@@ -15,6 +15,7 @@ internal sealed class EditorWindow : Window
     readonly CheckBox manual,top;
     readonly Border preview;
     readonly List<(int index,CheckBox box)> columns=[];
+    readonly List<(string key,CheckBox box)> rowOptions=[];
     readonly AlertType[] alerts;
     readonly TextBlock error;
     readonly Button save;
@@ -79,12 +80,35 @@ internal sealed class EditorWindow : Window
                 }
                 fields.Children.Add(Field("간결한 보기와 변경 확인에 쓸 열",select));
             }
-            fields.Children.Add(Field("위에서부터 표시할 행 (1~100)",limit));
+            if(row is not null)
+            {
+                var keys=row.Rows.Select(r=>Comparison.RowKey(draft,row,r)).Where(k=>k!="").Concat(draft.RowKeys).Distinct().Take(100).ToArray();
+                if(keys.Length>1)
+                {
+                    var selected=new StackPanel();
+                    foreach(var key in keys)
+                    {
+                        var item=Toggle(key,draft.RowKeys.Contains(key));
+                        item.Content=Txt(key,12);
+                        item.ToolTip=key;
+                        item.Checked+=(_,_)=>Draw();
+                        item.Unchecked+=(_,_)=>Draw();
+                        rowOptions.Add((key,item));
+                        selected.Children.Add(item);
+                    }
+                    var list=Scroll(selected);
+                    list.MaxHeight=126;
+                    var selectRows=new Expander{Header="행 고르기  ·  선택하지 않으면 전체",Content=list,IsExpanded=draft.RowKeys.Length>0};
+                    selectRows.SetResourceReference(ForegroundProperty,"Soft");
+                    fields.Children.Add(selectRows.Marg(bottom:12));
+                }
+            }
+            fields.Children.Add(Field("최대 표시 행 (1~100)",limit));
         }
         fields.Children.Add(Field("변경 알림",rule));
         fields.Children.Add(criteria);
         fields.Children.Add(top);
-        if(imported || draft.ManualOnly) fields.Children.Add(manual);
+        if(!draft.Url.StartsWith("https://demo.lens.test/",StringComparison.Ordinal)) fields.Children.Add(manual);
         minutes.IsEnabled=manual.IsChecked!=true;
         manual.Checked+=(_,_)=>minutes.IsEnabled=false;
         manual.Unchecked+=(_,_)=>minutes.IsEnabled=true;
@@ -130,6 +154,7 @@ internal sealed class EditorWindow : Window
         var picks=columns.Where(p=>p.box.IsChecked==true).Select(p=>p.index).ToArray();
         return original with {Name=name.Text.Trim(),Group=group.Text.Trim(),Interval=interval,Limit=n,
             Columns=picks.Length==columns.Count?[]:picks, Compact=mode.SelectedIndex==1,
+            RowKeys=rowOptions.Count==0?original.RowKeys:rowOptions.Where(p=>p.box.IsChecked==true).Select(p=>p.key).ToArray(),
             Layout=original.Layout with{Top=top.IsChecked==true},
             ManualOnly=manual.IsChecked==true,Rule=new(SelectedAlert(),term.Text.Trim())};
     }
@@ -172,7 +197,7 @@ internal sealed class EditorWindow : Window
             layout=layout with {Width=width,Height=height};
         }
         draft=draft with{Name=title[..Math.Min(180,title.Length)],Url=url,Target=target,
-            Columns=update?draft.Columns:[], Rule=changedKind?new Alert():draft.Rule, Layout=layout,
+            Columns=update?draft.Columns:[], RowKeys=update?draft.RowKeys:[], Rule=changedKind?new Alert():draft.Rule, Layout=layout,
             Compact=!changedKind && draft.Compact};
         return new EditorWindow(space,draft,sample,!update,imported){Owner=owner}.ShowDialog()==true;
     }

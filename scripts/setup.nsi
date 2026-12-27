@@ -17,7 +17,7 @@ ManifestDPIAware true
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 !define STARTUP "Software\Microsoft\Windows\CurrentVersion\Run"
 Name "lens"
-OutFile "setup.exe"
+OutFile "lens-package.exe"
 InstallDir "$LOCALAPPDATA\Programs\${ID}"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 16

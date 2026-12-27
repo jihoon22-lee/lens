@@ -168,6 +168,6 @@ export function read(el: Element, a: Anchor): Result {
   const text = a.kind === 'value' ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
   const headers = tableData(el).headers
   return { anchor:a, reading:{clip,kind:a.kind,text,headers,rows,
-    caption:[a.title,a.rowKey,a.column || a.label].filter(Boolean).join(' · ').slice(0,120) ||
+    caption:[...new Set([a.title,a.rowKey,a.column || a.label].filter(Boolean))].join(' · ').slice(0,120) ||
       norm(el.getAttribute('aria-label')) || norm(document.title) || location.hostname} }
 }

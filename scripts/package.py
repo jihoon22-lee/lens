@@ -66,7 +66,7 @@ def installer(root, payload, build, qa):
     if qa:
         defines += ["ID=LensWidgets-QA", "HOSTNAME=io.github.lens.widgets_qa", "SHORTCUT=Lens-QA"]
     run(command, flag+"V2", *[flag+"D"+s for s in defines], "setup.nsi", cwd=root)
-    return root / "setup.exe"
+    return root / "lens-package.exe"
 
 
 def main():

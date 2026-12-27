@@ -111,6 +111,7 @@ public sealed record Widget
     public bool Paused { get; init; }
     public bool Compact { get; init; }
     public int[] Columns { get; init; } = [];
+    public string[] RowKeys { get; init; } = [];
     public int Limit { get; init; } = 8;
     public Alert Rule { get; init; } = new();
     public Position Layout { get; init; } = new();
@@ -119,7 +120,8 @@ public sealed record Widget
     {
         if (!Wire.IsWeb(Url) || Target?.Valid()!=true || string.IsNullOrWhiteSpace(Name)
             || Name.Length > 180 || Group is not {Length: <= 60} || Id==Guid.Empty ||
-            Interval is <1 or >1440 || Limit is <1 or >100 || Columns is not {Length:<=30} ||
+            Interval is <1 or >1440 || Limit is <1 or >100 || Columns is not {Length:<=30}
+            || RowKeys is not {Length:<=100} || RowKeys.Any(s=>s is not {Length:>0 and <=250}) ||
             Columns.Any(x=>x<0||x>=30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
             Rule.Term is not {Length:<=128} ||
             (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)

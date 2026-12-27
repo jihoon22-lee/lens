@@ -26,6 +26,8 @@ internal sealed class PageTools(CoreWebView2 browser)
         page.Settings.AreHostObjectsAllowed=false;
         page.Settings.IsWebMessageEnabled=false;
         page.Settings.AreDevToolsEnabled=false;
+        page.Settings.IsPasswordAutosaveEnabled=false;
+        page.Settings.IsGeneralAutofillEnabled=false;
         page.Settings.AreDefaultScriptDialogsEnabled=interactive;
         page.IsMuted=true;
         page.SetVirtualHostNameToFolderMapping("demo.lens.test",Path.Combine(AppContext.BaseDirectory,"Example"),
@@ -88,7 +90,7 @@ internal sealed class PageTools(CoreWebView2 browser)
         var request=JsonSerializer.Serialize(new
         {
             format="png",fromSurface=true,captureBeyondViewport=true,
-            clip = new { x=area.X, y=area.Y, width=area.Width, height=area.Height, scale=1 }
+            clip = new { x=area.X, y=area.Y, width=area.Width, height=area.Height, scale=Math.Clamp(Math.Min(640/area.Width,400/area.Height),1,3) }
         });
         var result=await page.CallDevToolsProtocolMethodAsync("Page.captureScreenshot",request)
             .WaitAsync(TimeSpan.FromSeconds(8));

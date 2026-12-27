@@ -73,8 +73,7 @@ internal static class WidgetBody
     {
         var reading=obs.Last!.Reading;
         var rows=Comparison.Rows(w,reading);
-        var columns=w.Columns.Length!=0?w.Columns:Enumerable.Range(0,Math.Max(reading.Headers.Length,
-            rows.Length==0?1:rows.Max(r=>r.Length))).ToArray();
+        var columns=Comparison.Columns(w,reading);
         var grid=new Grid();
         foreach(var _ in columns)grid.ColumnDefinitions.Add(new ColumnDefinition {MinWidth=miniature?0:68});
         void AddRow(string[] values,bool header,bool highlight)
@@ -95,7 +94,7 @@ internal static class WidgetBody
         }
         if(reading.Headers.Length>0)
         {
-            var titles=w.Target.Headers.Length>0&&w.Columns.Length>0?w.Target.Headers:reading.Headers;
+            var titles=w.Target.Headers.Length>0?w.Target.Headers:reading.Headers;
             AddRow(columns.Select(i=>titles.ElementAtOrDefault(i)??"").ToArray(),true,false);
         }
         foreach(var r in rows.Take(miniature?3:100))AddRow(r,false,obs.Added.Contains(Comparison.Key(r)));
