@@ -1,0 +1,14 @@
+bin/
+obj/
+node_modules/
+dist/
+artifacts/
+.cache/
+*.user
+.vs/
+*.pfx
+*.pem
+*.sqlite*
+*.log
+playwright-report/
+test-results/

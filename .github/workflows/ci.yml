@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main, lens-start]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - run: dotnet restore tests/Lens.WindowsTest --locked-mode
+      - run: dotnet publish tests/Lens.WindowsTest --no-restore -c Release -o artifacts/qa
+      - run: .\artifacts\qa\Lens.WindowsTest.exe
+  gate:
+    name: Merge Gate
+    runs-on: ubuntu-latest
+    needs: windows
+    if: always()
+    steps:
+      - run: test "${{ needs.windows.result }}" = success
