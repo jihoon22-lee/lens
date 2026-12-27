@@ -63,6 +63,7 @@ for name in (
     "docs/GUIDE.md",
     "docs/DEVELOPMENT.md",
     "docs/FIELD-TEST.md",
+    "docs/RELEASE.md",
     "workthrough/implementation.md",
     "web/store/README.md",
     "THIRD_PARTY_NOTICES.md",

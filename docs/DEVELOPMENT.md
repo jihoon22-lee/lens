@@ -43,14 +43,26 @@ Pop-Location
 .\artifacts\qa\Lens.WindowsTest.exe --soak 360
 .\artifacts\qa\Lens.WindowsTest.exe --load 30 5
 .\artifacts\qa\Lens.WindowsTest.exe --load 50 5
+.\artifacts\qa\Lens.WindowsTest.exe --visible
+.\artifacts\qa\Lens.WindowsTest.exe --process-recovery
 .\artifacts\qa\Lens.WindowsTest.exe --sites
 ```
 
 - 반복 시험은 새 프로필로 10회 실행합니다. 자동 입력 결과는 실제 사용자의 학습 시간을 측정하지 않습니다.
 - 장기 시험은 예제 세 페이지에서 별도의 WPF 위젯 창 10개를 만들고 화면에 표시하지 않은 채 갱신합니다. 결과는 `samples.jsonl`에 누적됩니다. `rss`는 시험 앱 프로세스의 작업 집합이고 `sum`은 시험 프로필의 WebView2 하위 프로세스를 더한 값입니다. 합계에는 공유된 메모리가 중복될 수 있습니다. `browsers`와 `renderers`는 샘플 시점에 남아 있던 브라우저와 렌더러 프로세스 수입니다.
 - 부하 시험은 예제 주소 10개에 위젯 30개 또는 50개를 배치하며 마지막 인자는 분 단위다. `load-30.jsonl`과 `load-50.jsonl`에 표본을 남긴다. `Captures`는 실제 캡처 수, `dispatcherLagMs`는 표본 사이 100ms UI 타이머의 최대 초과 시간이다. `cpuPercent`는 논리 프로세서 수로 나눈 시험 앱과 관측된 하위 프로세스의 CPU 사용률이다. 표본 사이에 종료한 프로세스는 누락될 수 있다. 시험별 `baseline`으로 실행을 구분한다.
+- `--visible`은 로그인한 Windows 데스크톱에 잠시 시험 위젯 10개를 표시한다. 다른 창을 활성화하지 않고 클릭 통과를 사용한다. 실제 타이머로 두 번 확인한 뒤 시험 창을 닫는다. `--process-recovery`는 고유한 임시 폴더를 확인한 뒤 해당 시험용 WebView2 브라우저만 갱신 중 종료해 정상값 유지와 다음 읽기 복구를 검사한다.
 - `--sites`만 별도 공개 페이지에 접속합니다. Python 다운로드 페이지와 IANA 예제 도메인 안내에서 제목을 고르고 W3C 표 안내에서 예제 표를 선택합니다. 원본 창을 닫은 뒤 별도 렌더러에서 다시 읽어 텍스트와 표 전체를 대조합니다. 외부 사이트가 변할 수 있어 CI의 필수 검사는 합성 페이지로 구성합니다.
 - Linux에서도 .NET 빌드, 코어 시험, Chromium 시험을 실행할 수 있습니다. Linux의 확장 시험은 전용 수신기를 씁니다. 실제 Windows 수신기와 연동하는 시험은 아래 설치 단계에서 수행합니다.
+
+### 측정 결과 확인
+
+```powershell
+python scripts/soak_report.py artifacts/qa/samples.jsonl
+python scripts/soak_report.py artifacts/qa/load-30.jsonl artifacts/qa/load-50.jsonl
+```
+
+파일마다 가장 최근에 시작한 실행의 완료된 표본을 요약합니다. 동일한 시간 구간을 비교하려면 `--minutes 30`처럼 지정합니다. 성공 횟수와 별개로 시험 프로세스의 종료 코드와 실제 실행 시간도 확인하세요. 95백분위는 표본을 정렬한 뒤 해당 순위의 값을 사용합니다. `processSumPeakMiB`에는 공유 메모리가 중복될 수 있습니다. `dispatcherLagP95Ms`는 사용자 입력을 직접 측정한 값이 아닙니다.
 
 ## 패키징
 
@@ -64,9 +76,13 @@ $qa = Get-ChildItem .\artifacts\qa-installer\*-setup.exe | Sort-Object LastWrite
 python scripts/package.py
 ```
 
+이전 커밋과의 업데이트를 확인할 때는 `test-install.ps1`에 `-PreviousSetup` 인자로 다른 커밋의 QA 설치 파일을 지정합니다. 두 파일 모두 각 빌드의 `qa-installer` 디렉터리에 있어야 합니다. 설치 경로 안에 추가한 파일과 사용자가 변경한 파일을 각각 검사합니다.
+
 QA 패키지는 별도 설치 경로, 앱 데이터, 수신기 이름과 뮤텍스를 사용합니다. 설치 시험은 파일 해시와 현재 사용자 등록, 실제 Chrome 확장 전송, 앱의 미리보기와 저장, 원본 탭을 닫은 후 1분 주기의 자동 갱신과 변경 기록, 재설치, 제거 후 시험 파일 보존을 확인합니다. 개인용 설치에는 마지막 명령이 만든 `artifacts/<커밋 앞 10자>`의 파일을 사용합니다. [확장과 스토어 준비](../web/store/README.md)
 
 ## 첫 공개판
+
+[한국어 릴리스 노트 초안](RELEASE.md)에서 검증 결과와 알려진 제한을 갱신하고 공개 전 안내를 제거합니다. 실사용 확인을 마친 뒤 설치 안내와 사이트의 다운로드 링크를 같은 커밋에서 전환합니다.
 
 main 변경은 PR과 Merge Gate를 거칩니다. PR이나 main 빌드는 앱 버전이나 릴리스를 만들지 않습니다. 데스크톱에서 실제로 며칠간 사용한 피드백을 반영하고 [실사용 확인 항목](FIELD-TEST.md)을 점검해야 합니다. 실제 로그인과 절전, 모니터 변경은 합성 시험 결과로 대신 판정하지 않습니다.
 

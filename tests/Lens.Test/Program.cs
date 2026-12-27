@@ -452,6 +452,23 @@ Run("preview differentiates conflicts, keeps restricted targets and drops only r
     store.Restore(changed.Backup);
     Check(store.Last(w.Id).Last == null && store.History(w.Id).Count == 1 && store.Widgets().Count() == 2);
 });
+Run("a protection failure midway through restore rolls back both settings and widget edits", () =>
+{
+    var protection = new TestOnly();
+    using var store = new Store(":memory:", protection);
+    store.Save(w, start);
+    store.Save(new Options { Theme = "dark" });
+    protection.RemainingWrites = 2;
+    try
+    {
+        store.Restore(new Backup(1, new Options { Theme = "light" },
+            [w with { Name = "changed", Url = "https://example.test/different" }, w with { Id = Guid.NewGuid() }]));
+        Check(false);
+    }
+    catch (System.Security.Cryptography.CryptographicException) { }
+    Check(store.Settings().Theme == "dark" && store.Widgets().Single().Name == w.Name &&
+        store.Last(w.Id).Last?.Reading.Text == first.Reading.Text);
+});
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)
 {
@@ -463,6 +480,7 @@ return failures;
 
 sealed class TestOnly : IProtection
 {
-    public byte[] Seal(byte[] b) => b;
+    public int RemainingWrites { get; set; } = int.MaxValue;
+    public byte[] Seal(byte[] b) => RemainingWrites-- > 0 ? b : throw new System.Security.Cryptography.CryptographicException();
     public byte[] Open(byte[] b) => b;
 }

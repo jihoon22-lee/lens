@@ -183,7 +183,7 @@ def main():
         shutil.copy2(installer(root, payload, build, args.qa), setup)
         archive = extension_zip(extension, result / f"lens-{build}-chrome.zip")
         products = [setup, archive]
-        if not args.qa:
+        if not args.qa and not args.release:
             products.append(extension_zip(extension, result / f"lens-{build}-webstore.zip", store=True))
         (result / "SHA256SUMS").write_text(
             "".join(f"{sha(f)}  {f.name}\n" for f in products), encoding="ascii", newline="\n"

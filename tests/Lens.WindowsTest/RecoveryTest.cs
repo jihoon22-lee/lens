@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Lens.Core;
 using Lens.Desktop;
+using Lens.Desktop.Browser;
 
 internal static class RecoveryTest
 {
@@ -121,6 +122,56 @@ internal static class RecoveryTest
         }
     }
 
+    internal static async Task ProcessRecovery()
+    {
+        // Use an entirely new WebView2 profile. Never touch a shared or interactive browser.
+        var root = Directory.CreateTempSubdirectory("lens-process-");
+        try
+        { await CheckProcessRecovery(root); }
+        finally { await UiTest.Cleanup(root.FullName); }
+    }
+
+    static async Task CheckProcessRecovery(DirectoryInfo root)
+    {
+        await using var site = new Fixture(Page.Ready);
+        using var space = new Workspace(root.FullName);
+        var widget = new Widget
+        {
+            Name = "recovery",
+            Url = site.Address,
+            Target = new Anchor { Tag = "span", Numeric = true, Attrs = new() { ["id"] = "seats" } }
+        };
+        space.AddOrEdit(widget);
+        await space.RefreshOne(widget);
+        var previous = space.Last(widget.Id).Last;
+        if (previous?.Reading.Text != "17")
+            throw new Exception("Missing recovery baseline");
+        var environment = await space.Renderer.EnvironmentAsync();
+        if (!Path.GetFullPath(environment.UserDataFolder).Equals(Path.Combine(root.FullName, "Browser"), StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Not a private test environment");
+        using (var surface = new RenderSurface())
+        {
+            await surface.Start(environment);
+            var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            environment.BrowserProcessExited += (_, _) => exited.TrySetResult();
+            using var browser = Process.GetProcessById(checked((int)surface.Page.BrowserProcessId));
+            site.Mode = Page.Late;
+            var refreshing = space.RefreshOne(widget);
+            await Task.Delay(350);
+            if (browser.HasExited || browser.ProcessName != "msedgewebview2" || !space.IsBusy(widget.Id))
+                throw new Exception("Expected active test browser");
+            browser.Kill();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await refreshing.WaitAsync(TimeSpan.FromSeconds(30));
+            if (space.Last(widget.Id).Last != previous || space.Last(widget.Id).Error.Length == 0 || space.Store.History().Count != 0)
+                throw new Exception("Lost a reading during browser termination");
+        }
+        await space.RefreshOne(widget);
+        if (space.Last(widget.Id).Last?.Reading.Text != "12" || space.Store.History().Count != 1)
+            throw new Exception("Browser did not recover");
+        Console.WriteLine("Private WebView2 process loss preserved the previous value and recovered on the next read");
+    }
+
     internal static async Task Run(string folder)
     {
         await using var site = new Fixture(Page.Late);
@@ -220,8 +271,18 @@ internal static class RecoveryTest
             await resumed.RefreshOne(widget);
             if (resumed.Renderer.Navigations != count || resumed.Store.History(widget.Id).Count != 1 || alerts != 1)
                 throw new Exception("ambiguity was cleared without reselection");
+            var direct = resumed.Find(widget.Id)!;
+            var manualReading = state.Last! with
+            {
+                Time = DateTimeOffset.UtcNow,
+                Reading = state.Last!.Reading with { Text = "18" }
+            };
+            resumed.AddOrEdit(direct, manualReading);
+            if (resumed.Last(widget.Id).Last?.Reading.Text != "18" || !resumed.Find(widget.Id)!.DirectOnly ||
+                resumed.Store.History(widget.Id).Count != 2 || alerts != 2)
+                throw new Exception("explicit direct update was not preserved");
             resumed.AddOrEdit(widget, state.Last, reset: true);
-            if (resumed.Find(widget.Id)!.DirectOnly || alerts != 1)
+            if (resumed.Find(widget.Id)!.DirectOnly || alerts != 2)
                 throw new Exception("explicit reselection did not reset the baseline");
         }
         Console.WriteLine("Late content, background request policy, HTTP and network failures, redirects, sign-in, gap and alert recovery OK");

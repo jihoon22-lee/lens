@@ -99,6 +99,56 @@ internal static class FieldTest
             throw new Exception("expected grouped concurrency of two");
     }
 
+    public static async Task Visible()
+    {
+        var root = Directory.CreateTempSubdirectory("lens-visible-");
+        Ui.Initialize();
+        try
+        {
+            using var shell = new Shell(root.FullName, false);
+            var space = shell.Space;
+            var work = System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
+            for (int i = 0; i < 10; i++)
+            {
+                var widget = new Widget
+                {
+                    Name = $"lens QA {i + 1}",
+                    Url = Wire.Demo + "?page=" + i % 3,
+                    Interval = 1,
+                    Compact = true,
+                    Target = new Anchor { Tag = "span", Attrs = new() { ["id"] = "free" } },
+                    Layout = new Position
+                    {
+                        Placed = true,
+                        PassThrough = true,
+                        Locked = true,
+                        Width = 212,
+                        Height = 130,
+                        X = work.Left + i % 5 * work.Width / 5,
+                        Y = work.Top + i / 5 * work.Height / 2
+                    }
+                };
+                space.AddOrEdit(widget);
+            }
+            shell.ShowWidgets(false);
+            space.Start();
+            var windows = Application.Current.Windows.OfType<WidgetWindow>().ToArray();
+            var clock = Stopwatch.StartNew();
+            while (space.Widgets.Any(w => space.Last(w.Id).Trend.Length < 2) && clock.Elapsed.TotalSeconds < 140)
+            {
+                await Task.Delay(500);
+                if (windows.Length != 10 || windows.Any(window => !window.IsVisible || !window.IsLoaded || window.Topmost))
+                    throw new Exception("Expected ten non-topmost, visible widgets");
+                if (space.Widgets.Any(w => space.Last(w.Id).Error != ""))
+                    throw new Exception("Visible refresh failed");
+            }
+            if (space.Widgets.Any(w => space.Last(w.Id).Trend.Length < 2))
+                throw new Exception("Timed out waiting for scheduled visible refresh");
+            Console.WriteLine($"Visible widgets={windows.Length}, reads={space.Widgets.Sum(w => space.Last(w.Id).Trend.Length)}, captures={space.Renderer.Captures}");
+        }
+        finally { await UiTest.Cleanup(root.FullName); }
+    }
+
     public static async Task Soak(int minutes, int count = 10)
     {
         if (count is not (10 or 30 or 50))

@@ -35,7 +35,7 @@ internal static class ChromeImport
         }
     }
 
-    static async Task Invoke(int pid, string window, string button, bool setInterval = false)
+    static async Task Invoke(int pid, string window, string button, bool setInterval = false, bool expectManual = false)
     {
         await WaitFor(() =>
         {
@@ -51,6 +51,15 @@ internal static class ChromeImport
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
                 if (item == null || !item.Current.IsEnabled)
                     continue;
+                if (expectManual)
+                {
+                    var mode = dialog!.FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.NameProperty, "Chrome에서 직접 보낼 때만 갱신"),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox)));
+                    if (mode == null || mode.Current.IsEnabled ||
+                        ((TogglePattern)mode.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState != ToggleState.On)
+                        return false;
+                }
                 if (setInterval)
                 {
                     var minutes = dialog!.FindFirst(TreeScope.Descendants, new AndCondition(
@@ -95,7 +104,7 @@ internal static class ChromeImport
             return store.Widgets().Count() == 1;
         }, "first widget");
         await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가", setInterval: true);
-        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가");
+        await Invoke(app.Id, "위젯 추가 · lens", "바탕화면에 추가", expectManual: true);
         await WaitFor(() => File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data, "inbox"), "*.clip").Any(), "save");
         using (var store = new Store(db, new LocalProtection()))
         {

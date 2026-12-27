@@ -173,7 +173,7 @@ internal static class UiTest
         Console.WriteLine("Group visibility, pause, undo and permanent removal OK");
     }
 
-    static async Task Cleanup(string dir)
+    internal static async Task Cleanup(string dir)
     {
         // The WebView2 subprocess releases the temporary profile asynchronously.
         for (int retry = 0; Directory.Exists(dir); retry++)
