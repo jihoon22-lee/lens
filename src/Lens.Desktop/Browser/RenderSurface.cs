@@ -3,6 +3,8 @@ using System.Drawing;
 
 namespace Lens.Desktop.Browser;
 
+internal sealed class NetworkFailure(string message) : Exception(message);
+
 /// One nonactivating render target. Never displayed, not a child of the manager or a widget.
 internal sealed class RenderSurface : IDisposable
 {
@@ -33,7 +35,7 @@ internal sealed class RenderSurface : IDisposable
             e.Response = environment.CreateWebResourceResponse(null, 405, "Method Not Allowed", "Allow: GET, HEAD, OPTIONS");
         };
     }
-    public async Task Navigate(string url, int width, int height)
+    public async Task Navigate(string url, int width, int height, CancellationToken cancellation = default)
     {
         if (!Wire.IsWeb(url))
             throw new LensException("웹 주소를 확인하세요.");
@@ -44,10 +46,17 @@ internal sealed class RenderSurface : IDisposable
             deviceScaleFactor = 1,
             mobile = false
         });
-        await Page.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", window).WaitAsync(TimeSpan.FromSeconds(4));
+        await Page.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", window).WaitAsync(TimeSpan.FromSeconds(4), cancellation);
         var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Complete(object? s, CoreWebView2NavigationCompletedEventArgs e) =>
-            loaded.TrySetResult(e.IsSuccess && e.HttpStatusCode < 400);
+        void Complete(object? s, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (e.HttpStatusCode is 401 or 403)
+                loaded.TrySetException(new LensException("로그인 또는 접근 권한을 확인하세요."));
+            else if (!e.IsSuccess || e.HttpStatusCode is 408 or 429 or >= 500)
+                loaded.TrySetException(new NetworkFailure("사이트에 연결하지 못했습니다. 잠시 후 다시 시도합니다."));
+            else
+                loaded.TrySetResult(e.HttpStatusCode < 400);
+        }
         void CheckOrigin(object? s, CoreWebView2NavigationStartingEventArgs e)
         {
             if (!Wire.SameSite(url, e.Uri))
@@ -61,7 +70,7 @@ internal sealed class RenderSurface : IDisposable
         try
         {
             Page.Navigate(url);
-            if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(25)))
+            if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(25), cancellation))
                 throw new LensException("페이지를 열지 못했습니다. 네트워크와 로그인을 확인하세요.");
         }
         finally

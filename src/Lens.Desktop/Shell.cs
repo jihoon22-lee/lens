@@ -143,7 +143,7 @@ internal sealed class Shell : IDisposable
                 windows[id] = view = new WidgetWindow(this, w);
             view.Reveal(!hidden);
         }
-        manager.ScheduleRefresh();
+        manager.ScheduleRefresh(id);
     }
 
     public void ShowWidgets(bool peek)

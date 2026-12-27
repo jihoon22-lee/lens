@@ -336,6 +336,26 @@ Run("legacy and manual picks cannot opt into automatic refresh without identity"
     Check(!(sent with { Anchor = weak with { AutoEligible = true } }).Valid());
     Check((sent with { AutoEligible = false, Anchor = weak with { AutoEligible = false } }).Valid());
 });
+Run("transient failures back off up to eight intervals, then reset on success", () =>
+{
+    foreach (var attempts in new[] { 1, 2, 3, 9 })
+        Check(Schedule.Next(w, start with { NetworkFailures = attempts }) == now.AddMinutes(w.Interval * (1 << Math.Min(3, attempts))));
+    Check(Schedule.Next(w with { Interval = 1440 }, start with { NetworkFailures = 3 }) == now.AddDays(1));
+    var result = Comparison.Observe(w, start with { NetworkFailures = 2 }, first, new());
+    Check(Schedule.Next(w, result.Observation) == now.AddMinutes(5));
+});
+Run("delayed preparation cannot resurrect deleted widgets or undo layout", () =>
+{
+    using var store = new Store(":memory:", new TestOnly());
+    var moved = w with { Layout = w.Layout with { X = 250 } };
+    store.Save(moved);
+    var update = new Assessment(start, null, false);
+    var other = Guid.NewGuid();
+    var committed = store.SaveReadings(new Dictionary<Guid, Assessment> { [w.Id] = update, [other] = update }, id => id != other)
+        .GetAwaiter().GetResult();
+    Check(committed.Single() == w.Id && store.Widgets().Single().Layout.X == 250);
+    Check(store.Last(other).Last == null && store.Last(w.Id).Last?.Reading.Text == first.Reading.Text);
+});
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)
 {

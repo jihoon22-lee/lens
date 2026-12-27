@@ -181,13 +181,14 @@ internal static class Ui
     }
     public static CheckBox Toggle(string label, bool value) => new() { Content = label, IsChecked = value };
     public static StackPanel Field(string label, UIElement control) => Col(Txt(label, 12, "Soft", true).Marg(bottom: 6), control).Marg(bottom: 12);
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], BitmapSource> decoded = new();
     public static FrameworkElement Png(byte[]? bytes, Stretch stretch = Stretch.Uniform)
     {
         if (bytes == null || bytes.Length == 0)
             return Txt("확인한 이미지가 없습니다.", 12, "Muted");
         try
         {
-            var image = new Image { Source = Images.Bitmap(bytes), Stretch = stretch, HorizontalAlignment = HorizontalAlignment.Center };
+            var image = new Image { Source = decoded.GetValue(bytes, data => Images.Bitmap(data)), Stretch = stretch, HorizontalAlignment = HorizontalAlignment.Center };
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
             return image;
         }

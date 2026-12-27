@@ -20,10 +20,13 @@ internal sealed partial class ManagerWindow : Window
     string section = "all";
     string query = "";
     Guid? historyId;
+    long historyRevision;
     bool exiting;
     readonly TextBox search = new() { MinHeight = 34 };
     Button? peek;
     WrapPanel? cards;
+    readonly Dictionary<Guid, FrameworkElement> visibleCards = [];
+    readonly HashSet<Guid> dirty = [];
     public ManagerWindow(Shell desktop)
     {
         shell = desktop;
@@ -94,8 +97,10 @@ internal sealed partial class ManagerWindow : Window
         confirmation.Visibility = Visibility.Visible;
         dismiss.Start();
     }
-    public void ScheduleRefresh()
+    public void ScheduleRefresh(Guid? id = null)
     {
+        if (id.HasValue)
+            dirty.Add(id.Value);
         if (!exiting && IsVisible && !render.IsEnabled)
             render.Start();
     }
@@ -155,7 +160,7 @@ internal sealed partial class ManagerWindow : Window
         full |= before != section;
         if (peek != null)
             peek.Content = PeekLabel();
-        if (!full && section == "settings")
+        if (!full && (section == "settings" || section == "history" && historyRevision == Space.Store.HistoryRevision))
             return;
         if (!full && cards != null && Space.Widgets.Any() && section != "history")
         {
@@ -163,6 +168,8 @@ internal sealed partial class ManagerWindow : Window
             return;
         }
         cards = null;
+        visibleCards.Clear();
+        dirty.Clear();
         if (search.Parent is Panel host)
             host.Children.Remove(search);
         page.Children.Clear();
@@ -172,6 +179,7 @@ internal sealed partial class ManagerWindow : Window
                 page.Children.Add(SettingsPage());
                 return;
             case "history":
+                historyRevision = Space.Store.HistoryRevision;
                 page.Children.Add(HistoryPage());
                 return;
         }
@@ -214,7 +222,8 @@ internal sealed partial class ManagerWindow : Window
     {
         if (cards == null)
             return;
-        cards.Children.Clear();
+        var next = new Dictionary<Guid, FrameworkElement>();
+        int index = 0;
         foreach (var w in Space.Widgets.Reverse())
         {
             if (section == "issues" && Space.Last(w.Id).Error == "")
@@ -226,9 +235,25 @@ internal sealed partial class ManagerWindow : Window
             if (!string.IsNullOrWhiteSpace(query) &&
                 !(w.Name + " " + w.Group + " " + Host(w.Url)).Contains(query.Trim(), StringComparison.CurrentCultureIgnoreCase))
                 continue;
-            cards.Children.Add(Card(w));
+            var item = !dirty.Contains(w.Id) && visibleCards.TryGetValue(w.Id, out var old) ? old : Card(w);
+            next.Add(w.Id, item);
+            if (index >= cards.Children.Count || cards.Children[index] != item)
+            {
+                if (index < cards.Children.Count && !cards.Children.Contains(item) && visibleCards.ContainsKey(w.Id))
+                    cards.Children.RemoveAt(index);
+                if (cards.Children.Contains(item))
+                    cards.Children.Remove(item);
+                cards.Children.Insert(index, item);
+            }
+            index++;
         }
-        if (cards.Children.Count == 0)
+        dirty.Clear();
+        visibleCards.Clear();
+        foreach (var pair in next)
+            visibleCards.Add(pair.Key, pair.Value);
+        if (cards.Children.Count > index)
+            cards.Children.RemoveRange(index, cards.Children.Count - index);
+        if (index == 0)
             cards.Children.Add(Txt(section == "issues" ? "확인이 필요한 위젯이 없습니다." : "조건에 맞는 위젯이 없습니다.", 14, "Muted"));
         SizeCards();
     }

@@ -99,8 +99,10 @@ internal static class FieldTest
             throw new Exception("expected grouped concurrency of two");
     }
 
-    public static async Task Soak(int minutes)
+    public static async Task Soak(int minutes, int count = 10)
     {
+        if (count is not (10 or 30 or 50))
+            throw new ArgumentOutOfRangeException(nameof(count));
         if (minutes < 1 || minutes > 720)
             throw new ArgumentOutOfRangeException(nameof(minutes));
         string root = Directory.CreateDirectory(Path.Combine(Base, "run-" + Guid.NewGuid().ToString("N"))).FullName;
@@ -109,10 +111,10 @@ internal static class FieldTest
         var workspace = shell.Space;
         using var self = Process.GetCurrentProcess();
         var environment = await workspace.Renderer.EnvironmentAsync();
-        var items = Enumerable.Range(0, 10).Select(i => new Widget
+        var items = Enumerable.Range(0, count).Select(i => new Widget
         {
             Name = "sample " + i,
-            Url = Wire.Demo + "?page=" + i % 3,
+            Url = Wire.Demo + "?page=" + i % (count == 10 ? 3 : 10),
             Interval = 1,
             Compact = i % 3 != 2,
             Target = (i % 3) switch
@@ -146,6 +148,18 @@ internal static class FieldTest
         DateTimeOffset?[] latest = new DateTimeOffset?[items.Length];
         int peakBrowsers = 0, peakRenderers = 0;
         long peakProcessWorkingSets = 0;
+        var cpu = new Dictionary<int, TimeSpan> { [self.Id] = self.TotalProcessorTime };
+        var last = clock.Elapsed;
+        var dispatcher = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        var pulse = clock.Elapsed;
+        double worstLag = 0;
+        dispatcher.Tick += (_, _) =>
+        {
+            var now = clock.Elapsed;
+            worstLag = Math.Max(worstLag, (now - pulse).TotalMilliseconds - 100);
+            pulse = now;
+        };
+        dispatcher.Start();
         do
         {
             bool active = workspace.Widgets.Any(w => workspace.IsBusy(w.Id));
@@ -167,12 +181,21 @@ internal static class FieldTest
             int browsers = all.Count(p => p.Kind == CoreWebView2ProcessKind.Browser);
             int renderers = all.Count(p => p.Kind == CoreWebView2ProcessKind.Renderer);
             long sum = self.WorkingSet64;
+            double CpuDelta(Process process)
+            {
+                var total = process.TotalProcessorTime;
+                var delta = total - cpu.GetValueOrDefault(process.Id);
+                cpu[process.Id] = total;
+                return Math.Max(0, delta.TotalMilliseconds);
+            }
+            double used = CpuDelta(self);
             foreach (var item in all)
             {
                 try
                 {
                     using var child = Process.GetProcessById((int)item.ProcessId);
                     sum += child.WorkingSet64;
+                    used += CpuDelta(child);
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -182,9 +205,16 @@ internal static class FieldTest
             peakBrowsers = Math.Max(peakBrowsers, browsers);
             peakRenderers = Math.Max(peakRenderers, renderers);
             peakProcessWorkingSets = Math.Max(peakProcessWorkingSets, sum);
+            foreach (var id in cpu.Keys.Where(id => id != self.Id && !all.Any(p => p.ProcessId == id)).ToArray())
+                cpu.Remove(id);
+            var instant = clock.Elapsed;
             var record = new
             {
-                elapsed = Math.Round(clock.Elapsed.TotalSeconds, 2),
+                elapsed = Math.Round(instant.TotalSeconds, 2),
+                processCpuMs = Math.Round(used, 2),
+                cpuPercent = Math.Round(100 * used / Math.Max(1, (instant - last).TotalMilliseconds) / Environment.ProcessorCount, 3),
+                dispatcherLagMs = Math.Round(worstLag, 2),
+                workspace.Renderer.Captures,
                 failed,
                 observed,
                 latest,
@@ -203,8 +233,11 @@ internal static class FieldTest
                 baseline = beginning,
                 updated = DateTimeOffset.UtcNow
             };
-            File.AppendAllText(Path.Combine(Base, "samples.jsonl"), JsonSerializer.Serialize(record) + "\n");
+            last = instant;
+            worstLag = 0;
+            File.AppendAllText(Path.Combine(Base, count == 10 ? "samples.jsonl" : $"load-{count}.jsonl"), JsonSerializer.Serialize(record) + "\n");
         } while (clock.Elapsed.TotalMinutes < minutes);
+        dispatcher.Stop();
         Console.WriteLine($"Elapsed={clock.Elapsed.TotalSeconds:F1} successful={observed.Sum()} failures={failed} min per widget={observed.Min()} peak surfaces={workspace.Renderer.PeakSurfaces} peak browsers={peakBrowsers} peak renderers={peakRenderers}");
         if (failed > 0 || observed.Min() < Math.Max(1, minutes * 2 / 3) || workspace.Renderer.PeakSurfaces > 2 || peakBrowsers != 1)
             throw new Exception("Unexpected refresh errors or gaps");
