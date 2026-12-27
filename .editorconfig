@@ -14,3 +14,4 @@ indent_size = 2
 csharp_style_namespace_declarations = file_scoped:warning
 csharp_space_after_cast = false
 csharp_preserve_single_line_blocks = true
+csharp_preserve_single_line_statements = false

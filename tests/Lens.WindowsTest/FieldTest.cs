@@ -14,144 +14,179 @@ using Microsoft.Web.WebView2.Core;
 
 internal static class FieldTest
 {
-    static string Base=>AppContext.BaseDirectory;
-    static string Profile=>Path.Combine(Base,"field-profile");
+    static string Base => AppContext.BaseDirectory;
+    static string Profile => Path.Combine(Base, "field-profile");
     public static async Task ProfileCheck(bool set)
     {
-        using var page=new RenderSurface();
-        await page.Start(await CoreWebView2Environment.CreateAsync(null,Profile));
-        await page.Navigate(Wire.Demo,1200,800);
-        if(set) await page.Page.ExecuteScriptAsync("localStorage.setItem('lens-fixture','saved')");
-        if(await page.Page.ExecuteScriptAsync("localStorage.getItem('lens-fixture')")!="\"saved\"")
+        using var page = new RenderSurface();
+        await page.Start(await CoreWebView2Environment.CreateAsync(null, Profile));
+        await page.Navigate(Wire.Demo, 1200, 800);
+        if (set)
+            await page.Page.ExecuteScriptAsync("localStorage.setItem('lens-fixture','saved')");
+        if (await page.Page.ExecuteScriptAsync("localStorage.getItem('lens-fixture')") != "\"saved\"")
             throw new Exception("profile not restored");
-        await using var local=new RecoveryTest.Fixture(set?RecoveryTest.Page.SetPreference:RecoveryTest.Page.CheckPreference);
-        await page.Navigate(local.Address,1100,760);
-        if(!set && page.Page.DocumentTitle!="mint")throw new Exception("synthetic site preference was not restored");
-        Console.WriteLine(set?"Isolated origin saved":"Isolated origin reused across processes");
+        await using var local = new RecoveryTest.Fixture(set ? RecoveryTest.Page.SetPreference : RecoveryTest.Page.CheckPreference);
+        await page.Navigate(local.Address, 1100, 760);
+        if (!set && page.Page.DocumentTitle != "mint")
+            throw new Exception("synthetic site preference was not restored");
+        Console.WriteLine(set ? "Isolated origin saved" : "Isolated origin reused across processes");
     }
 
     public static async Task Sites()
     {
-        int passed=0;
-        string[] urls=["https://www.python.org/downloads/", "https://www.iana.org/help/example-domains"];
-        foreach(string url in urls)
+        int passed = 0;
+        string[] urls = ["https://www.python.org/downloads/", "https://www.iana.org/help/example-domains"];
+        foreach (string url in urls)
         {
             try
             {
-                using var pool=new Renderer(Profile);
+                using var pool = new Renderer(Profile);
                 Widget widget;
-                using(var surf=new RenderSurface())
+                using (var surf = new RenderSurface())
                 {
                     await surf.Start(await pool.EnvironmentAsync());
-                    await surf.Navigate(url,1200,800);
+                    await surf.Navigate(url, 1200, 800);
                     await Task.Delay(500);
-                    var control=new PageTools(surf.Page);
+                    var control = new PageTools(surf.Page);
                     await control.Attach();
-                    Console.WriteLine(new Uri(url).Host+" "+await control.Eval("""
+                    Console.WriteLine(new Uri(url).Host + " " + await control.Eval("""
                         ({title:document.title.slice(0,80), headings:[...document.querySelectorAll('h1')].map(h=>[h.clientWidth,h.clientHeight]),
                         status:performance.getEntriesByType('navigation')[0]?.responseStatus})
                         """));
-                    if(!(await control.Eval("[...document.querySelectorAll('h1')].some(h=>h.clientHeight>0)")).GetBoolean())
+                    if (!(await control.Eval("[...document.querySelectorAll('h1')].some(h=>h.clientHeight>0)")).GetBoolean())
                         throw new Exception("page has no visible heading");
-                    const string heading="[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0)";
-                    await control.Eval(heading+".scrollIntoView({block:'center',behavior:'instant'});true");
+                    const string heading = "[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0)";
+                    await control.Eval(heading + ".scrollIntoView({block:'center',behavior:'instant'});true");
                     await control.Eval("LensPick.begin()");
-                    await FirstRun.Pick(surf.Page,heading);
+                    await FirstRun.Pick(surf.Page, heading);
                     await Task.Delay(700);
-                    var selection=await control.Take();
-                    if(selection?.Ready!=true)throw new Exception("selection missing");
+                    var selection = await control.Take();
+                    if (selection?.Ready != true)
+                        throw new Exception("selection missing");
                     Console.WriteLine($"Target {selection.Anchor!.Tag} of kind {selection.Anchor.Kind}, matched before closing: {(await control.Locate(selection.Anchor)).Ready}");
-                    widget=new Widget{Name="heading",Url=url,Target=selection.Anchor!};
+                    widget = new Widget { Name = "heading", Url = url, Target = selection.Anchor! };
                 }
                 await Task.Delay(1500);
-                var shot=(await pool.RefreshPage([widget])).Single();
-                if(shot.Sample==null)throw new Exception(shot.Error);
+                var shot = (await pool.RefreshPage([widget])).Single();
+                if (shot.Sample == null)
+                    throw new Exception(shot.Error);
                 Console.WriteLine($"{new Uri(url).Host} reopened and rendered {shot.Sample.Reading.Kind}");
                 passed++;
             }
-            catch(Exception e){Console.Error.WriteLine($"{new Uri(url).Host}: {e.Message}");}
+            catch (Exception e) { Console.Error.WriteLine($"{new Uri(url).Host}: {e.Message}"); }
         }
-        if(passed!=urls.Length)throw new Exception($"Only {passed} sites were confirmed");
+        if (passed != urls.Length)
+            throw new Exception($"Only {passed} sites were confirmed");
     }
 
     public static async Task Soak(int minutes)
     {
-        if(minutes<1||minutes>720)throw new ArgumentOutOfRangeException(nameof(minutes));
-        string root=Directory.CreateDirectory(Path.Combine(Base,"run-"+Guid.NewGuid().ToString("N"))).FullName;
+        if (minutes < 1 || minutes > 720)
+            throw new ArgumentOutOfRangeException(nameof(minutes));
+        string root = Directory.CreateDirectory(Path.Combine(Base, "run-" + Guid.NewGuid().ToString("N"))).FullName;
         Ui.Initialize();
-        using var shell=new Shell(root,false);
-        var workspace=shell.Space;
-        using var self=Process.GetCurrentProcess();
-        var environment=await workspace.Renderer.EnvironmentAsync();
-        var items=Enumerable.Range(0,10).Select(i=>new Widget{
-            Name="sample "+i,Url=Wire.Demo+"?page="+i%3,Interval=1,Compact=i%3!=2,
-            Target=(i%3) switch{
-                0=>new Anchor{Tag="span",Attrs=new(){["id"]="free"}},
-                1=>new Anchor{Tag="table",Kind="list",Attrs=new(){["id"]="meeting"}},
-                _=>new Anchor{Tag="svg",Kind="area",Attrs=new(){["id"]="graph"}}
+        using var shell = new Shell(root, false);
+        var workspace = shell.Space;
+        using var self = Process.GetCurrentProcess();
+        var environment = await workspace.Renderer.EnvironmentAsync();
+        var items = Enumerable.Range(0, 10).Select(i => new Widget
+        {
+            Name = "sample " + i,
+            Url = Wire.Demo + "?page=" + i % 3,
+            Interval = 1,
+            Compact = i % 3 != 2,
+            Target = (i % 3) switch
+            {
+                0 => new Anchor { Tag = "span", Attrs = new() { ["id"] = "free" } },
+                1 => new Anchor { Tag = "table", Kind = "list", Attrs = new() { ["id"] = "meeting" } },
+                _ => new Anchor { Tag = "svg", Kind = "area", Attrs = new() { ["id"] = "graph" } }
             }
         }).ToArray();
-        foreach(var w in items)workspace.AddOrEdit(w);
-        var windows=Application.Current.Windows.OfType<WidgetWindow>().ToDictionary(window=>window.WidgetId);
-        if(windows.Count!=items.Length)throw new Exception("Missing desktop windows");
-        foreach(var window in windows.Values)new WindowInteropHelper(window).EnsureHandle();
-        workspace.Changed+=id=>{
-            if(!windows.TryGetValue(id,out var window))return;
+        foreach (var w in items)
+            workspace.AddOrEdit(w);
+        var windows = Application.Current.Windows.OfType<WidgetWindow>().ToDictionary(window => window.WidgetId);
+        if (windows.Count != items.Length)
+            throw new Exception("Missing desktop windows");
+        foreach (var window in windows.Values)
+            new WindowInteropHelper(window).EnsureHandle();
+        workspace.Changed += id =>
+        {
+            if (!windows.TryGetValue(id, out var window))
+                return;
             window.Apply();
-            var body=(FrameworkElement)window.Content;
-            body.Measure(new Size(360,220));
-            body.Arrange(new Rect(0,0,360,220));
+            var body = (FrameworkElement)window.Content;
+            body.Measure(new Size(360, 220));
+            body.Arrange(new Rect(0, 0, 360, 220));
         };
-        var clock=Stopwatch.StartNew();
-        var beginning=DateTimeOffset.UtcNow;
+        var clock = Stopwatch.StartNew();
+        var beginning = DateTimeOffset.UtcNow;
         workspace.Start();
-        int failed=0;
-        int[] observed=new int[items.Length];
-        DateTimeOffset?[] latest=new DateTimeOffset?[items.Length];
-        int peakBrowsers=0,peakRenderers=0;
-        long peakProcessWorkingSets=0;
+        int failed = 0;
+        int[] observed = new int[items.Length];
+        DateTimeOffset?[] latest = new DateTimeOffset?[items.Length];
+        int peakBrowsers = 0, peakRenderers = 0;
+        long peakProcessWorkingSets = 0;
         do
         {
-            bool active=workspace.Widgets.Any(w=>workspace.IsBusy(w.Id));
-            await Task.Delay(active?250:2000);
-            for(int i=0;i<items.Length;i++)
+            bool active = workspace.Widgets.Any(w => workspace.IsBusy(w.Id));
+            await Task.Delay(active ? 250 : 2000);
+            for (int i = 0; i < items.Length; i++)
             {
-                var current=workspace.Last(items[i].Id);
-                if(latest[i]!=current.Attempted)
+                var current = workspace.Last(items[i].Id);
+                if (latest[i] != current.Attempted)
                 {
-                    if(current.Error.Length>0)failed++;
-                    else observed[i]++;
-                    latest[i]=current.Attempted;
+                    if (current.Error.Length > 0)
+                        failed++;
+                    else
+                        observed[i]++;
+                    latest[i] = current.Attempted;
                 }
             }
             self.Refresh();
-            var all=environment.GetProcessInfos();
-            int browsers=all.Count(p=>p.Kind==CoreWebView2ProcessKind.Browser);
-            int renderers=all.Count(p=>p.Kind==CoreWebView2ProcessKind.Renderer);
-            long sum=self.WorkingSet64;
-            foreach(var item in all)
+            var all = environment.GetProcessInfos();
+            int browsers = all.Count(p => p.Kind == CoreWebView2ProcessKind.Browser);
+            int renderers = all.Count(p => p.Kind == CoreWebView2ProcessKind.Renderer);
+            long sum = self.WorkingSet64;
+            foreach (var item in all)
             {
                 try
                 {
-                    using var child=Process.GetProcessById((int)item.ProcessId);
-                    sum+=child.WorkingSet64;
+                    using var child = Process.GetProcessById((int)item.ProcessId);
+                    sum += child.WorkingSet64;
                 }
-                catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     // A process can exit between listing it and reading the working set.
                 }
             }
-            peakBrowsers=Math.Max(peakBrowsers,browsers);
-            peakRenderers=Math.Max(peakRenderers,renderers);
-            peakProcessWorkingSets=Math.Max(peakProcessWorkingSets,sum);
-            var record=new{elapsed=Math.Round(clock.Elapsed.TotalSeconds,2),failed,observed,latest,workspace.Renderer.Navigations,
-                workspace.Renderer.PeakSurfaces,windowCount=windows.Count,rss=self.WorkingSet64,managed=GC.GetTotalMemory(false),
-                active=workspace.Widgets.Any(w=>workspace.IsBusy(w.Id)),browsers,renderers,sum,peakBrowsers,peakRenderers,
-                peakProcessWorkingSets,baseline=beginning,updated=DateTimeOffset.UtcNow};
-            File.AppendAllText(Path.Combine(Base,"samples.jsonl"),JsonSerializer.Serialize(record)+"\n");
-        }while(clock.Elapsed.TotalMinutes<minutes);
+            peakBrowsers = Math.Max(peakBrowsers, browsers);
+            peakRenderers = Math.Max(peakRenderers, renderers);
+            peakProcessWorkingSets = Math.Max(peakProcessWorkingSets, sum);
+            var record = new
+            {
+                elapsed = Math.Round(clock.Elapsed.TotalSeconds, 2),
+                failed,
+                observed,
+                latest,
+                workspace.Renderer.Navigations,
+                workspace.Renderer.PeakSurfaces,
+                windowCount = windows.Count,
+                rss = self.WorkingSet64,
+                managed = GC.GetTotalMemory(false),
+                active = workspace.Widgets.Any(w => workspace.IsBusy(w.Id)),
+                browsers,
+                renderers,
+                sum,
+                peakBrowsers,
+                peakRenderers,
+                peakProcessWorkingSets,
+                baseline = beginning,
+                updated = DateTimeOffset.UtcNow
+            };
+            File.AppendAllText(Path.Combine(Base, "samples.jsonl"), JsonSerializer.Serialize(record) + "\n");
+        } while (clock.Elapsed.TotalMinutes < minutes);
         Console.WriteLine($"Elapsed={clock.Elapsed.TotalSeconds:F1} successful={observed.Sum()} failures={failed} min per widget={observed.Min()} peak surfaces={workspace.Renderer.PeakSurfaces} peak browsers={peakBrowsers} peak renderers={peakRenderers}");
-        if(failed>0 || observed.Min()<Math.Max(1,minutes*2/3) || workspace.Renderer.PeakSurfaces>2 || peakBrowsers!=1)
+        if (failed > 0 || observed.Min() < Math.Max(1, minutes * 2 / 3) || workspace.Renderer.PeakSurfaces > 2 || peakBrowsers != 1)
             throw new Exception("Unexpected refresh errors or gaps");
     }
 }

@@ -1,69 +1,108 @@
-import type {Result} from './anchor'
+import type { Result } from './anchor'
 
 type Pick = {
-  op:'pick';url:string;result:Extract<Result,{anchor:unknown}>
-  viewport:{x:number;y:number;width:number;height:number;w:number;h:number}
+  op: 'pick'
+  url: string
+  result: Extract<Result, { anchor: unknown }>
+  viewport: { x: number; y: number; width: number; height: number; w: number; h: number }
 }
-chrome.action.onClicked.addListener(async tab=>{
+chrome.action.onClicked.addListener(async (tab) => {
   if (tab.id === undefined) return
   try {
     if (!/^https?:\/\//i.test(tab.url ?? '')) throw Error()
-    await chrome.action.setBadgeText({tabId:tab.id,text:''})
-    await chrome.scripting.executeScript({target:{tabId:tab.id},files:['extension.js']})
+    await chrome.action.setBadgeText({ tabId: tab.id, text: '' })
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['extension.js'] })
   } catch {
-    await chrome.action.setBadgeText({tabId:tab.id,text:'!'})
-    await chrome.action.setTitle({tabId:tab.id,title:'일반 웹페이지에서 lens를 실행하세요.'})
+    await chrome.action.setBadgeText({ tabId: tab.id, text: '!' })
+    await chrome.action.setTitle({ tabId: tab.id, title: '일반 웹페이지에서 lens를 실행하세요.' })
   }
 })
 
 async function encode(blob: Blob) {
-  const bytes=new Uint8Array(await blob.arrayBuffer())
-  const chunks:string[]=[]
-  for(let i=0;i<bytes.length;i+=8192) chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)))
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += 8192)
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)))
   return btoa(chunks.join(''))
 }
-async function forward(m:Pick,s:chrome.runtime.MessageSender) {
-  const tab=s.tab
-  if(s.id!==chrome.runtime.id || !tab?.id || !s.documentId || s.frameId!==0 ||
-    s.url!==m.url || !/^https?:\/\//i.test(m.url)) throw Error('변경된 페이지입니다. 다시 선택해 주세요.')
-  const {x,y,width,height,w,h}=m.viewport
-  if(x<0 || y<0 || x+width>w || y+height>h || width*height>6000000)
+async function forward(m: Pick, s: chrome.runtime.MessageSender) {
+  const tab = s.tab
+  if (
+    s.id !== chrome.runtime.id ||
+    !tab?.id ||
+    !s.documentId ||
+    s.frameId !== 0 ||
+    s.url !== m.url ||
+    !/^https?:\/\//i.test(m.url)
+  )
+    throw Error('변경된 페이지입니다. 다시 선택해 주세요.')
+  const { x, y, width, height, w, h } = m.viewport
+  if (x < 0 || y < 0 || x + width > w || y + height > h || width * height > 6000000)
     throw Error('화면에 보이는 부분을 드래그하세요.')
   // The original tab must remain the visible document on both sides of capture.
-  const ownsPage=async()=>{
-    const [current]=await chrome.tabs.query({active:true,windowId:tab.windowId})
-    if(current?.id!==tab.id||current?.url!==m.url)return false
-    const [r]=await chrome.scripting.executeScript({
-      target:{tabId:tab.id!,documentIds:[s.documentId!]},
-      func:()=>[location.href,innerWidth,innerHeight,scrollX,scrollY,document.visibilityState,
-        (globalThis as typeof globalThis & {checkLens?:()=>boolean}).checkLens?.()===true] as const
+  const ownsPage = async () => {
+    const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+    if (current?.id !== tab.id || current?.url !== m.url) return false
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id!, documentIds: [s.documentId!] },
+      func: () =>
+        [
+          location.href,
+          innerWidth,
+          innerHeight,
+          scrollX,
+          scrollY,
+          document.visibilityState,
+          (globalThis as typeof globalThis & { checkLens?: () => boolean }).checkLens?.() === true,
+        ] as const,
     })
-    const view=r.result
-    return view && view[0]===m.url && view[1]===w && view[2]===h &&
-      view[3]+x===m.result.reading.clip.x && view[4]+y===m.result.reading.clip.y && view[5]==='visible' && view[6]
+    const view = r.result
+    return (
+      view &&
+      view[0] === m.url &&
+      view[1] === w &&
+      view[2] === h &&
+      view[3] + x === m.result.reading.clip.x &&
+      view[4] + y === m.result.reading.clip.y &&
+      view[5] === 'visible' &&
+      view[6]
+    )
   }
-  const moved='탭이나 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.'
-  if(!await ownsPage()) throw Error(moved)
-  const screenshot=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'})
-  if(!await ownsPage()) throw Error(moved)
-  const source=await createImageBitmap(await (await fetch(screenshot)).blob())
-  const kx=source.width/w, ky=source.height/h
-  const scale=Math.min(1,2048/(kx*width),2048/(ky*height))
-  const out=new OffscreenCanvas(Math.ceil(width*kx*scale),Math.ceil(height*ky*scale))
-  out.getContext('2d')!.drawImage(source,x*kx,y*ky,width*kx,height*ky,0,0,out.width,out.height)
+  const moved = '탭이나 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.'
+  if (!(await ownsPage())) throw Error(moved)
+  const screenshot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+  if (!(await ownsPage())) throw Error(moved)
+  const source = await createImageBitmap(await (await fetch(screenshot)).blob())
+  const kx = source.width / w,
+    ky = source.height / h
+  const scale = Math.min(1, 2048 / (kx * width), 2048 / (ky * height))
+  const out = new OffscreenCanvas(Math.ceil(width * kx * scale), Math.ceil(height * ky * scale))
+  out
+    .getContext('2d')!
+    .drawImage(source, x * kx, y * ky, width * kx, height * ky, 0, 0, out.width, out.height)
   source.close()
-  const blob=await out.convertToBlob({type:'image/png'})
-  if(blob.size>6*1024*1024) throw Error('선택한 영역이 너무 큽니다. 조금 줄여 주세요.')
+  const blob = await out.convertToBlob({ type: 'image/png' })
+  if (blob.size > 6 * 1024 * 1024) throw Error('선택한 영역이 너무 큽니다. 조금 줄여 주세요.')
   let response
-  try{
-    response=await chrome.runtime.sendNativeMessage('io.github.lens.widgets',
-      {version:1,url:m.url,anchor:m.result.anchor,reading:m.result.reading,image:await encode(blob)})
-  }catch {throw Error('이 PC에 lens를 설치하고 확장 연결을 확인하세요.')}
-  if(!response?.ok) throw Error('앱에서 조각을 받지 못했습니다.')
+  try {
+    response = await chrome.runtime.sendNativeMessage('io.github.lens.widgets', {
+      version: 1,
+      url: m.url,
+      anchor: m.result.anchor,
+      reading: m.result.reading,
+      image: await encode(blob),
+    })
+  } catch {
+    throw Error('이 PC에 lens를 설치하고 확장 연결을 확인하세요.')
+  }
+  if (!response?.ok) throw Error('앱에서 조각을 받지 못했습니다.')
   return '앱에서 미리보기를 확인하세요.'
 }
-chrome.runtime.onMessage.addListener((m,s,respond)=>{
-  if(m?.op!=='pick')return false
-  forward(m,s).then(message=>respond({message}),e=>respond({message:e instanceof Error?e.message:'다시 선택해 주세요.'}))
+chrome.runtime.onMessage.addListener((m, s, respond) => {
+  if (m?.op !== 'pick') return false
+  forward(m, s).then(
+    (message) => respond({ message }),
+    (e) => respond({ message: e instanceof Error ? e.message : '다시 선택해 주세요.' }),
+  )
   return true
 })

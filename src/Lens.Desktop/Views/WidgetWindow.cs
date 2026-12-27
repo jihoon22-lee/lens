@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
-using Win=Lens.Desktop.Platform.Windows;
+using Win = Lens.Desktop.Platform.Windows;
 using static Lens.Desktop.Views.Ui;
 
 namespace Lens.Desktop.Views;
@@ -17,177 +17,215 @@ internal sealed class WidgetWindow : Window
     readonly Border tools;
     readonly TextBlock note;
     readonly Button pin;
-    bool initialized,disposing;
+    bool initialized, disposing;
     Position? last;
     Snapshot? previous;
     Widget? config;
     bool sizing;
     public Guid WidgetId => id;
-    Workspace Space=>shell.Space;
+    Workspace Space => shell.Space;
 
     public WidgetWindow(Shell shell, Widget w)
     {
-        this.shell=shell;
-        id=w.Id;
-        Frame(this,"lens · "+w.Name,w.Layout.Width,w.Layout.Height);
-        Topmost=w.Layout.Top;
-        WindowStartupLocation=WindowStartupLocation.Manual;
-        SizeToContent=SizeToContent.Manual;
-        AllowsTransparency=true;
-        WindowStyle=WindowStyle.None;
-        ResizeMode=ResizeMode.NoResize;
-        Background=Brushes.Transparent;
-        ShowInTaskbar=false;
-        ShowActivated=false;
-        MinWidth=155;MinHeight=84;
+        this.shell = shell;
+        id = w.Id;
+        Frame(this, "lens · " + w.Name, w.Layout.Width, w.Layout.Height);
+        Topmost = w.Layout.Top;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        SizeToContent = SizeToContent.Manual;
+        AllowsTransparency = true;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        MinWidth = 155;
+        MinHeight = 84;
 
-        body=Box(null,"Card",0,9,null);
-        note=Txt("",11,"Warning",true);
-        var warning=Box(note,"WarnFill",4,5,null).Marg(8,0,8,7);
-        warning.Name="Banner";
-        warning.VerticalAlignment=VerticalAlignment.Bottom;
-        warning.HorizontalAlignment=HorizontalAlignment.Left;
-        warning.IsHitTestVisible=false;
-        pin=Tool("\uE718","항상 위 전환",()=>Change(p=>p with{Top=!p.Top}));
-        var more=Tool("\uE712","더 보기",()=>{});
-        more.Click+=(_,_)=>OpenMenu(more);
-        var strip=Row(Tool("\uE72C","갱신",()=>shell.Refresh(id)),
-            Tool("\uE8A7","원본 위치",()=>shell.OpenSource(id)), pin, more);
-        foreach(Button button in strip.Children)
+        body = Box(null, "Card", 0, 9, null);
+        note = Txt("", 11, "Warning", true);
+        var warning = Box(note, "WarnFill", 4, 5, null).Marg(8, 0, 8, 7);
+        warning.Name = "Banner";
+        warning.VerticalAlignment = VerticalAlignment.Bottom;
+        warning.HorizontalAlignment = HorizontalAlignment.Left;
+        warning.IsHitTestVisible = false;
+        pin = Tool("\uE718", "항상 위 전환", () => Change(p => p with { Top = !p.Top }));
+        var more = Tool("\uE712", "더 보기", () => { });
+        more.Click += (_, _) => OpenMenu(more);
+        var strip = Row(Tool("\uE72C", "갱신", () => shell.Refresh(id)),
+            Tool("\uE8A7", "원본 위치", () => shell.OpenSource(id)), pin, more);
+        foreach (Button button in strip.Children)
         {
-            button.MinHeight=29;button.Padding=new Thickness(6,4,6,4);
+            button.MinHeight = 29;
+            button.Padding = new Thickness(6, 4, 6, 4);
         }
-        tools=Box(strip,"Card",1,8).Marg(3,4,4);
-        tools.HorizontalAlignment=HorizontalAlignment.Right;
-        tools.VerticalAlignment=VerticalAlignment.Top;
-        tools.Visibility=Visibility.Hidden;
-        grip=new Thumb{Width=18,Height=18,Background=Brushes.Transparent,Cursor=Cursors.SizeNWSE,
-            HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,Opacity=0.01};
-        grip.DragStarted+=(_,_)=>sizing=true;
-        grip.DragDelta+=(_,e)=>{
-            if(Space.Find(id)?.Layout.Locked!=false)return;
-            Width=Math.Clamp(ActualWidth+e.HorizontalChange,MinWidth,Math.Max(MinWidth,SystemParameters.VirtualScreenWidth));
-            Height=Math.Clamp(ActualHeight+e.VerticalChange,MinHeight,Math.Max(MinHeight,SystemParameters.VirtualScreenHeight));
+        tools = Box(strip, "Card", 1, 8).Marg(3, 4, 4);
+        tools.HorizontalAlignment = HorizontalAlignment.Right;
+        tools.VerticalAlignment = VerticalAlignment.Top;
+        tools.Visibility = Visibility.Hidden;
+        grip = new Thumb
+        {
+            Width = 18,
+            Height = 18,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.SizeNWSE,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Opacity = 0.01
         };
-        grip.DragCompleted+=(_,_)=>{sizing=false;Persist();};
-        var corner=Glyph("\uE784",12,"Soft").Marg(0,0,4,4);
-        corner.IsHitTestVisible=false;
-        corner.VerticalAlignment=VerticalAlignment.Bottom;
-        corner.HorizontalAlignment=HorizontalAlignment.Right;
-        corner.Visibility=Visibility.Hidden;
-        layers=Layers(body,warning,tools,corner,grip);
-        var outer=Box(layers,"Card",2,11);
-        outer.ClipToBounds=true;
-        Content=outer;
-        MouseEnter+=(_,_)=>{
-            tools.Visibility=Visibility.Visible;
-            if(grip.IsEnabled)corner.Visibility=Visibility.Visible;
+        grip.DragStarted += (_, _) => sizing = true;
+        grip.DragDelta += (_, e) =>
+        {
+            if (Space.Find(id)?.Layout.Locked != false)
+                return;
+            Width = Math.Clamp(ActualWidth + e.HorizontalChange, MinWidth, Math.Max(MinWidth, SystemParameters.VirtualScreenWidth));
+            Height = Math.Clamp(ActualHeight + e.VerticalChange, MinHeight, Math.Max(MinHeight, SystemParameters.VirtualScreenHeight));
         };
-        MouseLeave+=(_,_)=>tools.Visibility=corner.Visibility=Visibility.Hidden;
-        MouseRightButtonUp+=(_,e)=>{OpenMenu(this);e.Handled=true;};
-        MouseLeftButtonDown+=(_,e)=>{
-            if(tools.IsMouseOver||sizing||grip.IsMouseOver)return;
-            if(e.ClickCount==2){shell.OpenSource(id);return;}
-            if(Space.Find(id)?.Layout.Locked==false && Mouse.LeftButton==MouseButtonState.Pressed)
+        grip.DragCompleted += (_, _) => { sizing = false; Persist(); };
+        var corner = Glyph("\uE784", 12, "Soft").Marg(0, 0, 4, 4);
+        corner.IsHitTestVisible = false;
+        corner.VerticalAlignment = VerticalAlignment.Bottom;
+        corner.HorizontalAlignment = HorizontalAlignment.Right;
+        corner.Visibility = Visibility.Hidden;
+        layers = Layers(body, warning, tools, corner, grip);
+        var outer = Box(layers, "Card", 2, 11);
+        outer.ClipToBounds = true;
+        Content = outer;
+        MouseEnter += (_, _) =>
+        {
+            tools.Visibility = Visibility.Visible;
+            if (grip.IsEnabled)
+                corner.Visibility = Visibility.Visible;
+        };
+        MouseLeave += (_, _) => tools.Visibility = corner.Visibility = Visibility.Hidden;
+        MouseRightButtonUp += (_, e) => { OpenMenu(this); e.Handled = true; };
+        MouseLeftButtonDown += (_, e) =>
+        {
+            if (tools.IsMouseOver || sizing || grip.IsMouseOver)
+                return;
+            if (e.ClickCount == 2)
+            {
+                shell.OpenSource(id);
+                return;
+            }
+            if (Space.Find(id)?.Layout.Locked == false && Mouse.LeftButton == MouseButtonState.Pressed)
             {
                 DragMove();
                 Persist();
             }
         };
-        PreviewMouseWheel+=(_,e)=>{
-            if(Keyboard.Modifiers!=ModifierKeys.Control)return;
-            e.Handled=true;Zoom(e.Delta>0?1.2:1/1.2);
+        PreviewMouseWheel += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control)
+                return;
+            e.Handled = true;
+            Zoom(e.Delta > 0 ? 1.2 : 1 / 1.2);
         };
-        SourceInitialized+=(_,_)=>{
-            var handle=Win.Handle(this);
+        SourceInitialized += (_, _) =>
+        {
+            var handle = Win.Handle(this);
             HwndSource.FromHwnd(handle)?.AddHook(Messages);
-            Win.Move(handle,w.Layout,shell.Count-1);
-            initialized=true;
+            Win.Move(handle, w.Layout, shell.Count - 1);
+            initialized = true;
         };
-        ContentRendered+=(_,_)=>{
-            if(disposing)return;
+        ContentRendered += (_, _) =>
+        {
+            if (disposing)
+                return;
             Apply(true);
-            if(Space.Find(id)?.Layout.Placed==false)Persist();
+            if (Space.Find(id)?.Layout.Placed == false)
+                Persist();
         };
-        Closing+=(_,e)=>{if(!disposing){e.Cancel=true;Change(p=>p with{Hidden=true});}};
+        Closing += (_, e) => { if (!disposing) { e.Cancel = true; Change(p => p with { Hidden = true }); } };
     }
 
-    public void Reveal(bool show,bool peek=false)
+    public void Reveal(bool show, bool peek = false)
     {
-        if(!show || Space.Find(id)?.Layout.Hidden!=false)
+        if (!show || Space.Find(id)?.Layout.Hidden != false)
         {
-            if(IsVisible)Hide();
+            if (IsVisible)
+                Hide();
             return;
         }
-        if(!IsVisible)Show();
+        if (!IsVisible)
+            Show();
         Apply();
-        if(peek)Win.Level(Win.Handle(this),Topmost,true);
+        if (peek)
+            Win.Level(Win.Handle(this), Topmost, true);
     }
     public void Destroy()
     {
-        disposing=true;
+        disposing = true;
         Close();
     }
     public void Relocate()
     {
-        if(!initialized||Space.Find(id) is not {} widget)return;
-        Win.Move(Win.Handle(this),widget.Layout);
+        if (!initialized || Space.Find(id) is not { } widget)
+            return;
+        Win.Move(Win.Handle(this), widget.Layout);
         Persist();
     }
     void OpenMenu(FrameworkElement owner)
     {
-        if(Space.Find(id) is not {} w)return;
-        var menu=shell.Actions(w);
-        menu.PlacementTarget=owner;
-        menu.Placement=PlacementMode.MousePoint;
-        menu.IsOpen=true;
+        if (Space.Find(id) is not { } w)
+            return;
+        var menu = shell.Actions(w);
+        menu.PlacementTarget = owner;
+        menu.Placement = PlacementMode.MousePoint;
+        menu.IsOpen = true;
     }
-    public void Apply(bool force=false)
+    public void Apply(bool force = false)
     {
-        if(!initialized||disposing||Space.Find(id) is not {} w)return;
-        var layout=w.Layout;
-        var handle=Win.Handle(this);
-        if(last?.PassThrough!=layout.PassThrough||force)Win.PassThrough(handle,layout.PassThrough);
-        if(last?.Top!=layout.Top||force)
+        if (!initialized || disposing || Space.Find(id) is not { } w)
+            return;
+        var layout = w.Layout;
+        var handle = Win.Handle(this);
+        if (last?.PassThrough != layout.PassThrough || force)
+            Win.PassThrough(handle, layout.PassThrough);
+        if (last?.Top != layout.Top || force)
         {
-            Topmost=layout.Top;
-            Win.Level(handle,layout.Top);
-            pin.Content=Glyph(layout.Top?"\uE77A":"\uE718",15,layout.Top?"Accent":"Soft");
+            Topmost = layout.Top;
+            Win.Level(handle, layout.Top, shell.IsPeeking);
+            pin.Content = Glyph(layout.Top ? "\uE77A" : "\uE718", 15, layout.Top ? "Accent" : "Soft");
         }
-        Opacity=layout.Opacity;
-        Title=w.Name+" · lens";
-        grip.IsEnabled=!layout.Locked;
-        var state=Space.Last(id);
-        if(force || previous!=state.Last || config!=w)
+        Opacity = layout.Opacity;
+        Title = w.Name + " · lens";
+        grip.IsEnabled = !layout.Locked;
+        var state = Space.Last(id);
+        if (force || previous != state.Last || config != w)
         {
-            body.Child=WidgetBody.Build(w,state);
-            previous=state.Last;config=w;
+            body.Child = WidgetBody.Build(w, state);
+            previous = state.Last;
+            config = w;
         }
-        var active=Space.IsBusy(id);
-        note.Text=active?"갱신 중…":w.Paused?"일시정지":state.Error!=""?
-            state.Last==null?"확인 필요":"이전 내용 · "+Workspace.Time(state.Last.Time):
-            w.ManualOnly?"직접 갱신 · "+Workspace.Time(state.Last?.Time):"";
-        layers.Children[1].Visibility=note.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
-        ToolTip=Space.Summary(w);
-        last=layout;
+        var active = Space.IsBusy(id);
+        note.Text = active ? "갱신 중…" : w.Paused ? "일시정지" : state.Error != "" ?
+            state.Last == null ? "확인 필요" : "이전 내용 · " + Workspace.Time(state.Last.Time) :
+            w.ManualOnly ? "직접 갱신 · " + Workspace.Time(state.Last?.Time) : "";
+        layers.Children[1].Visibility = note.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ToolTip = Space.Summary(w);
+        last = layout;
     }
-    void Change(Func<Position,Position> action)
+    void Change(Func<Position, Position> action)
     {
-        if(Space.Find(id) is {} w)shell.Space.Layout(id,action(w.Layout));
+        if (Space.Find(id) is { } w)
+            shell.Space.Layout(id, action(w.Layout));
     }
-    void Zoom(double ratio)=>Change(p=>p with {Zoom=Math.Clamp(p.Zoom*ratio,0.25,4)});
+    void Zoom(double ratio) => Change(p => p with { Zoom = Math.Clamp(p.Zoom * ratio, 0.25, 4) });
     void Persist()
     {
-        if(!initialized||disposing||!IsVisible)return;
-        Change(p=>Win.Measure(Win.Handle(this),p));
-        Win.Level(Win.Handle(this),Topmost);
+        if (!initialized || disposing || !IsVisible)
+            return;
+        Change(p => Win.Measure(Win.Handle(this), p));
+        Win.Level(Win.Handle(this), Topmost, shell.IsPeeking);
     }
-    nint Messages(nint hwnd,int msg,nint wParam,nint lParam,ref bool handled)
+    nint Messages(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if(msg==0x0216 && Space.Find(id)?.Layout.Locked==false)
+        if (msg == 0x0216 && Space.Find(id)?.Layout.Locked == false)
         {
-            Win.Snap(hwnd,lParam,shell.Neighbors(id));
-            handled=true;return 1;
+            Win.Snap(hwnd, lParam, shell.Neighbors(id));
+            handled = true;
+            return 1;
         }
         return 0;
     }

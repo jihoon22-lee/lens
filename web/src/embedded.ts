@@ -1,2 +1,2 @@
-import {picker} from './picker'
-Object.assign(globalThis,{LensPick:picker})
+import { picker } from './picker'
+Object.assign(globalThis, { LensPick: picker })

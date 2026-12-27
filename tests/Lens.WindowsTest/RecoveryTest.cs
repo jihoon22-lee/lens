@@ -11,84 +11,103 @@ using Lens.Desktop;
 
 internal static class RecoveryTest
 {
-    internal enum Page { Late, SignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference }
+    internal enum Page
+    {
+        Late, SignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
+    }
 
     // Only a temporary local page. No connection to the user's site or browser profile.
     internal sealed class Fixture : IAsyncDisposable
     {
-        readonly TcpListener listener=new(IPAddress.Loopback,0);
-        readonly CancellationTokenSource closed=new();
+        readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        readonly CancellationTokenSource closed = new();
         readonly Task server;
         public volatile Page Mode;
         public int Writes;
-        public string Address {get;}
+        public string Address { get; }
         public Fixture(Page initial)
         {
-            Mode=initial;
+            Mode = initial;
             listener.Start();
-            Address="http://127.0.0.1:"+((IPEndPoint)listener.LocalEndpoint).Port+"/widget";
-            server=Task.Run(Listen);
+            Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + "/widget";
+            server = Task.Run(Listen);
         }
         async Task Listen()
         {
             try
             {
-                while(!closed.IsCancellationRequested)
+                while (!closed.IsCancellationRequested)
                 {
-                    var client=await listener.AcceptTcpClientAsync(closed.Token);
-                    _=Serve(client);
+                    var client = await listener.AcceptTcpClientAsync(closed.Token);
+                    _ = Serve(client);
                 }
             }
-            catch(OperationCanceledException) when(closed.IsCancellationRequested) {}
+            catch (OperationCanceledException) when (closed.IsCancellationRequested) { }
         }
         async Task Serve(TcpClient client)
         {
-            using(client)
-            using(var limit=CancellationTokenSource.CreateLinkedTokenSource(closed.Token))
-            try
-            {
-                limit.CancelAfter(5000);
-                var stream=client.GetStream();
-                using var reader=new StreamReader(stream,Encoding.ASCII);
-                string? request=await reader.ReadLineAsync(limit.Token);
-                if(request==null)return;
-                bool preference=false;
-                while(await reader.ReadLineAsync(limit.Token) is {Length:>0} line)
-                    if(line.StartsWith("Cookie:",StringComparison.OrdinalIgnoreCase))
-                        preference=line.Contains("lens-test-theme=mint",StringComparison.Ordinal);
-                if(!request.StartsWith("GET ",StringComparison.Ordinal))Interlocked.Increment(ref Writes);
-                var mode=Mode;
-                if(mode==Page.Offline)return;
-                string status="200 OK", headers="";
-                string html="<span id='seats'>99</span>";
-                if(request.Contains(" /favicon.ico "))html="";
-                else switch(mode)
+            using (client)
+            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(closed.Token))
+                try
                 {
-                    case Page.Redirect when !request.Contains(" /signin "):
-                        status="302 Found"; headers="Location: /signin\r\n"; break;
-                    case Page.SignIn:html="<input type=password>"+html;break;
-                    case Page.Unavailable:status="503 Service Unavailable";break;
-                    case Page.Late:
-                        html="""
+                    limit.CancelAfter(5000);
+                    var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII);
+                    string? request = await reader.ReadLineAsync(limit.Token);
+                    if (request == null)
+                        return;
+                    bool preference = false;
+                    while (await reader.ReadLineAsync(limit.Token) is { Length: > 0 } line)
+                        if (line.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase))
+                            preference = line.Contains("lens-test-theme=mint", StringComparison.Ordinal);
+                    if (!request.StartsWith("GET ", StringComparison.Ordinal))
+                        Interlocked.Increment(ref Writes);
+                    var mode = Mode;
+                    if (mode == Page.Offline)
+                        return;
+                    string status = "200 OK", headers = "";
+                    string html = "<span id='seats'>99</span>";
+                    if (request.Contains(" /favicon.ico "))
+                        html = "";
+                    else
+                        switch (mode)
+                        {
+                            case Page.Redirect when !request.Contains(" /signin "):
+                                status = "302 Found";
+                                headers = "Location: /signin\r\n";
+                                break;
+                            case Page.SignIn:
+                                html = "<input type=password>" + html;
+                                break;
+                            case Page.Unavailable:
+                                status = "503 Service Unavailable";
+                                break;
+                            case Page.Late:
+                                html = """
                             <main><span id="seats">loading</span></main>
                             <script>
                             setTimeout(()=>document.querySelector('#seats').textContent='12',1300);
                             fetch('/feedback', {method:'POST',body:'test'}).catch(()=>{});
                             </script>
-                            """;break;
-                    case Page.SetPreference:
-                        headers="Set-Cookie: lens-test-theme=mint; Path=/; Max-Age=7200; SameSite=Strict; HttpOnly\r\n";
-                        html="<title>saved</title>";break;
-                    case Page.CheckPreference:
-                        html=preference?"<title>mint</title>":"<title>no preference</title>";break;
-                    case Page.Ready:html="<span id='seats'>17</span>";break;
+                            """;
+                                break;
+                            case Page.SetPreference:
+                                headers = "Set-Cookie: lens-test-theme=mint; Path=/; Max-Age=7200; SameSite=Strict; HttpOnly\r\n";
+                                html = "<title>saved</title>";
+                                break;
+                            case Page.CheckPreference:
+                                html = preference ? "<title>mint</title>" : "<title>no preference</title>";
+                                break;
+                            case Page.Ready:
+                                html = "<span id='seats'>17</span>";
+                                break;
+                        }
+                    byte[] body = Encoding.UTF8.GetBytes("<!doctype html>" + html);
+                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
+                    await stream.WriteAsync(head, limit.Token);
+                    await stream.WriteAsync(body, limit.Token);
                 }
-                byte[] body=Encoding.UTF8.GetBytes("<!doctype html>"+html);
-                var head=Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
-                await stream.WriteAsync(head,limit.Token);
-                await stream.WriteAsync(body,limit.Token);
-            }
-            catch(Exception e) when(e is IOException or SocketException or OperationCanceledException) {}
+                catch (Exception e) when (e is IOException or SocketException or OperationCanceledException) { }
         }
         public async ValueTask DisposeAsync()
         {
@@ -101,47 +120,82 @@ internal static class RecoveryTest
 
     internal static async Task Run(string folder)
     {
-        await using var site=new Fixture(Page.Late);
-        var widget=new Widget{Name="fixture",Url=site.Address,Rule=new(AlertType.Change),
-            Target=new Anchor{Tag="span", Numeric=true, Attrs=new(){["id"]="seats"}}};
-        int alerts=0;
-        using(var space=new Workspace(folder))
+        await using var site = new Fixture(Page.Late);
+        var widget = new Widget
+        {
+            Name = "fixture",
+            Url = site.Address,
+            Rule = new(AlertType.Change),
+            Target = new Anchor { Tag = "span", Numeric = true, Attrs = new() { ["id"] = "seats" } }
+        };
+        int alerts = 0;
+        using (var space = new Workspace(folder))
         {
             space.AddOrEdit(widget);
-            space.Notify+=(_,_)=>alerts++;
+            space.Notify += (_, _) => alerts++;
             await space.RefreshOne(widget);
-            var initial=space.Last(widget.Id);
-            if(initial.Last?.Reading.Text!="12")throw new Exception("dynamic content was not ready: "+initial.Error);
-            if(site.Writes!=0)throw new Exception("unexpected POST from the background controller");
-            foreach(var mode in new[]{Page.Unavailable,Page.Offline,Page.Redirect,Page.SignIn})
+            var initial = space.Last(widget.Id);
+            if (initial.Last?.Reading.Text != "12")
+                throw new Exception("dynamic content was not ready: " + initial.Error);
+            if (site.Writes != 0)
+                throw new Exception("unexpected POST from the background controller");
+            foreach (var mode in new[] { Page.Unavailable, Page.Offline, Page.Redirect, Page.SignIn })
             {
-                site.Mode=mode;
+                site.Mode = mode;
                 await space.RefreshOne(widget);
-                var state=space.Last(widget.Id);
-                if(state.Last!=initial.Last||state.Error.Length==0||state.Attempted<=initial.Attempted||alerts!=0)
+                var state = space.Last(widget.Id);
+                if (state.Last != initial.Last || state.Error.Length == 0 || state.Attempted <= initial.Attempted || alerts != 0)
                     throw new Exception($"Lost last known good sample after {mode}");
             }
             // Seed a past refresh to simulate restarting after a gap.
-            space.Store.Save(widget,space.Last(widget.Id) with {Attempted=DateTimeOffset.UtcNow.AddHours(-8)});
-        }
-        site.Mode=Page.Ready;
-        using(var resumed=new Workspace(folder))
-        {
-            resumed.Notify+=(_,_)=>alerts++;
-            resumed.Start();
-            var clock=Stopwatch.StartNew();
-            while(resumed.IsBusy(widget.Id))
+            space.Store.Save(widget, space.Last(widget.Id) with
             {
-                if(clock.Elapsed.TotalSeconds>45)throw new Exception("recovery took too long");
+                Attempted = DateTimeOffset.UtcNow.AddHours(-8)
+            });
+        }
+        site.Mode = Page.Ready;
+        using (var resumed = new Workspace(folder))
+        {
+            resumed.Notify += (_, _) => alerts++;
+            resumed.Start();
+            var clock = Stopwatch.StartNew();
+            while (resumed.IsBusy(widget.Id))
+            {
+                if (clock.Elapsed.TotalSeconds > 45)
+                    throw new Exception("recovery took too long");
                 await Task.Delay(100);
             }
-            var state=resumed.Last(widget.Id);
-            if(state.Last?.Reading.Text!="17"||alerts!=1||state.Error!=""||state.MissedFrom==null||state.MissedUntil==null)
-                throw new Exception("failed to recover after a gap: "+state.Error);
+            var state = resumed.Last(widget.Id);
+            if (state.Last?.Reading.Text != "17" || alerts != 1 || state.Error != "" || state.MissedFrom == null || state.MissedUntil == null)
+                throw new Exception("failed to recover after a gap: " + state.Error);
             await resumed.RefreshOne(widget);
-            if(alerts!=1||resumed.Store.History(widget.Id).Count!=1)throw new Exception("replayed alert");
-            var entry=resumed.Store.History(widget.Id)[0];
-            if(entry.Before!="12"||entry.After!="17")throw new Exception("bad change history");
+            if (alerts != 1 || resumed.Store.History(widget.Id).Count != 1)
+                throw new Exception("replayed alert");
+            var entry = resumed.Store.History(widget.Id)[0];
+            if (entry.Before != "12" || entry.After != "17")
+                throw new Exception("bad change history");
+            var paused = widget with { Id = Guid.NewGuid(), Paused = true };
+            var manual = widget with { Id = Guid.NewGuid(), ManualOnly = true };
+            resumed.AddOrEdit(paused);
+            resumed.AddOrEdit(manual);
+            var previous = resumed.Last(widget.Id).Attempted;
+            var interrupted = resumed.RefreshOne(widget);
+            resumed.Resume();
+            await interrupted;
+            clock.Restart();
+            while (resumed.IsBusy(widget.Id))
+            {
+                if (clock.Elapsed.TotalSeconds > 45)
+                    throw new Exception("resume did not finish");
+                await Task.Delay(100);
+            }
+            if (resumed.Last(widget.Id).Attempted <= previous || resumed.Last(widget.Id).Error != "" ||
+                resumed.Last(paused.Id).Attempted != null || resumed.Last(manual.Id).Attempted != null || alerts != 1)
+                throw new Exception("resume refreshed the wrong widgets");
+            var count = resumed.Renderer.Navigations;
+            var cancelled = await resumed.Renderer.RefreshPage([widget], _ => false);
+            if (cancelled.Length != 0 || resumed.Renderer.Navigations != count)
+                throw new Exception("cancelled batch started a navigation");
         }
         Console.WriteLine("Late content, background request policy, HTTP and network failures, redirects, sign-in, gap and alert recovery OK");
     }

@@ -8,7 +8,8 @@ public static class Wire
     public const string Demo = "https://demo.lens.test/index.html";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
-        MaxDepth = 18, NumberHandling = JsonNumberHandling.Strict
+        MaxDepth = 18,
+        NumberHandling = JsonNumberHandling.Strict
     };
     public static bool IsWeb(string? url) =>
         url is { Length: > 0 and <= 8192 } && !url.Any(char.IsControl) &&
@@ -21,10 +22,11 @@ public static class Wire
     // A sign-in, consent or error page can have the same site and a familiar layout.
     public static bool SamePage(string a, string b)
     {
-        if(!SameSite(a,b))return false;
-        var original=new Uri(a);
-        var current=new Uri(b);
-        return original.PathAndQuery==current.PathAndQuery && original.Fragment==current.Fragment;
+        if (!SameSite(a, b))
+            return false;
+        var original = new Uri(a);
+        var current = new Uri(b);
+        return original.PathAndQuery == current.PathAndQuery && original.Fragment == current.Fragment;
     }
 }
 
@@ -55,18 +57,18 @@ public sealed record Anchor
     public double[]? Offset { get; init; }
     public int[] Viewport { get; init; } = [1200, 800];
 
-    public bool Valid() => V == 1 && Tag is {Length: > 0 and < 60} && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
-        Path is {Length: <= 4096} && Attrs is {Count: <= 10} && Attrs.All(p=>p.Key.Length<=32 && p.Value is {Length:<=150}) &&
-        Kind is "value" or "area" or "list" && Headers is {Length: <= 30} &&
-        Headers.All(v=>v is {Length:<=250}) && new[]{Label,Title,RowKey,KeyColumn,Column,ParentId,Scope}.All(v=> v is {Length:<=250}) &&
-        Classes is {Length:<=3} && Classes.All(h=>h is {Length:>0 and <=64} && !h.Any(char.IsWhiteSpace)) &&
-        (Region == null || Region is [_,_,>0,>0] && Region.All(v=>v is >= -0.01 and <= 1.01) &&
-            Region[0]+Region[2]<=1.01 && Region[1]+Region[3]<=1.01) &&
-        (Offset==null || Kind=="area" && Region==null &&
-            Offset is [_,_,>=2 and <=4096,>=2 and <=4096,>=2,>=2] &&
-            Offset.All(n=>n is >=-16384 and <=16384) && Offset[2]*Offset[3]<=6_000_000 &&
-            Offset[0]<Offset[4] && Offset[1]<Offset[5] && Offset[0]+Offset[2]>0 && Offset[1]+Offset[3]>0) &&
-        Viewport is [>0 and <= 16384,>0 and <=16384];
+    public bool Valid() => V == 1 && Tag is { Length: > 0 and < 60 } && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
+        Path is { Length: <= 4096 } && Attrs is { Count: <= 10 } && Attrs.All(p => p.Key.Length <= 32 && p.Value is { Length: <= 150 }) &&
+        Kind is "value" or "area" or "list" && Headers is { Length: <= 30 } &&
+        Headers.All(v => v is { Length: <= 250 }) && new[] { Label, Title, RowKey, KeyColumn, Column, ParentId, Scope }.All(v => v is { Length: <= 250 }) &&
+        Classes is { Length: <= 3 } && Classes.All(h => h is { Length: > 0 and <= 64 } && !h.Any(char.IsWhiteSpace)) &&
+        (Region == null || Region is [_, _, > 0, > 0] && Region.All(v => v is >= -0.01 and <= 1.01) &&
+            Region[0] + Region[2] <= 1.01 && Region[1] + Region[3] <= 1.01) &&
+        (Offset == null || Kind == "area" && Region == null &&
+            Offset is [_, _, >= 2 and <= 4096, >= 2 and <= 4096, >= 2, >= 2] &&
+            Offset.All(n => n is >= -16384 and <= 16384) && Offset[2] * Offset[3] <= 6_000_000 &&
+            Offset[0] < Offset[4] && Offset[1] < Offset[5] && Offset[0] + Offset[2] > 0 && Offset[1] + Offset[3] > 0) &&
+        Viewport is [> 0 and <= 16384, > 0 and <= 16384];
 }
 
 public sealed record Reading
@@ -77,30 +79,33 @@ public sealed record Reading
     public string[] Headers { get; init; } = [];
     public string[][] Rows { get; init; } = [];
     public string Caption { get; init; } = "";
-    public bool SameContent(Reading other) => Kind==other.Kind && Clip==other.Clip &&
-        Text==other.Text && Headers.SequenceEqual(other.Headers) && Rows.Length==other.Rows.Length &&
-        Rows.Zip(other.Rows).All(pair=>pair.First.SequenceEqual(pair.Second));
+    public bool SameContent(Reading other) => Kind == other.Kind && Clip == other.Clip &&
+        Text == other.Text && Headers.SequenceEqual(other.Headers) && Rows.Length == other.Rows.Length &&
+        Rows.Zip(other.Rows).All(pair => pair.First.SequenceEqual(pair.Second));
     public bool Valid() => Clip.Safe() && Kind is "value" or "area" or "list" &&
-        Text is {Length: <= 250} && Caption is {Length:<=200} && Headers is {Length:<=30}
-        && Headers.All(h=>h is {Length:<=250}) && Rows is {Length:<=100} &&
-        Rows.All(row => row is {Length:<=30} && row.All(cell=>cell is {Length:<=250}));
+        Text is { Length: <= 250 } && Caption is { Length: <= 200 } && Headers is { Length: <= 30 }
+        && Headers.All(h => h is { Length: <= 250 }) && Rows is { Length: <= 100 } &&
+        Rows.All(row => row is { Length: <= 30 } && row.All(cell => cell is { Length: <= 250 }));
 }
 public sealed record ImportClip(int Version, string Url, Anchor Anchor, Reading Reading, byte[] Image)
 {
-    public bool Valid() => Version == 1 && Wire.IsWeb(Url) && Anchor?.Valid()==true && Reading?.Valid()==true &&
-        Anchor.Kind == Reading.Kind && Image is {Length: > 24 and <= 6*1024*1024} && Image[0]==137 &&
-        Image.AsSpan(1,3).SequenceEqual("PNG"u8);
+    public bool Valid() => Version == 1 && Wire.IsWeb(Url) && Anchor?.Valid() == true && Reading?.Valid() == true &&
+        Anchor.Kind == Reading.Kind && Image is { Length: > 24 and <= 6 * 1024 * 1024 } && Image[0] == 137 &&
+        Image.AsSpan(1, 3).SequenceEqual("PNG"u8);
 }
 public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint, byte[] Preview, DateTimeOffset Time);
 
-public enum AlertType { None, Change, Appears, Disappears, AtMost, AtLeast, NewRow }
-public sealed record Alert(AlertType Mode=AlertType.None, string Term="");
+public enum AlertType
+{
+    None, Change, Appears, Disappears, AtMost, AtLeast, NewRow
+}
+public sealed record Alert(AlertType Mode = AlertType.None, string Term = "");
 public sealed record Options
 {
     public string Theme { get; init; } = "system";
     public bool Quiet { get; init; }
-    public TimeOnly QuietFrom { get; init; } = new(22,0);
-    public TimeOnly QuietUntil { get; init; } = new(8,0);
+    public TimeOnly QuietFrom { get; init; } = new(22, 0);
+    public TimeOnly QuietUntil { get; init; } = new(8, 0);
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
         ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
 }
@@ -140,16 +145,19 @@ public sealed record Widget
 
     public void Check()
     {
-        if (!Wire.IsWeb(Url) || Target?.Valid()!=true || string.IsNullOrWhiteSpace(Name)
-            || Name.Length > 180 || Group is not {Length: <= 60} || Id==Guid.Empty ||
-            Interval is <1 or >1440 || Limit is <1 or >100 || Columns is not {Length:<=30}
-            || RowKeys is not {Length:<=100} || RowKeys.Any(s=>s is not {Length:>0 and <=250}) ||
-            Columns.Any(x=>x<0||x>=30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
-            Rule.Term is not {Length:<=128} ||
+        if (!Wire.IsWeb(Url) || Target?.Valid() != true || string.IsNullOrWhiteSpace(Name)
+            || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
+            Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
+            || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
+            Columns.Any(x => x < 0 || x >= 30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
+            Rule.Term is not { Length: <= 128 } ||
             (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
             || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
-            || Layout is not { Width:>=100 and <=16384, Height:>=60 and <=16384, Dpi:>=48 and <=960,
-                Opacity:>=0.3 and <=1, Zoom:>=0.25 and <=4, X:>=-200000 and <=200000,Y:>=-200000 and <=200000 })
+            || Layout is not
+            {
+                Width: >= 100 and <= 16384, Height: >= 60 and <= 16384, Dpi: >= 48 and <= 960,
+                Opacity: >= 0.3 and <= 1, Zoom: >= 0.25 and <= 4, X: >= -200000 and <= 200000, Y: >= -200000 and <= 200000
+            })
             throw new InvalidDataException("위젯 설정을 확인하세요. 이름, 갱신 주기, 알림 조건이 올바른지 확인해 주세요.");
     }
 }

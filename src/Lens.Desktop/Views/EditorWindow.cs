@@ -10,206 +10,245 @@ internal sealed class EditorWindow : Window
     readonly Observation state;
     readonly Snapshot? snapshot;
     readonly bool reset;
-    readonly TextBox name,group,minutes,limit,term;
-    readonly ComboBox mode,rule;
-    readonly CheckBox manual,top;
+    readonly TextBox name, group, minutes, limit, term;
+    readonly ComboBox mode, rule;
+    readonly CheckBox manual, top;
     readonly Border preview;
-    readonly List<(int index,CheckBox box)> columns=[];
-    readonly List<(string key,CheckBox box)> rowOptions=[];
+    readonly List<(int index, CheckBox box)> columns = [];
+    readonly List<(string key, CheckBox box)> rowOptions = [];
     readonly AlertType[] alerts;
     readonly TextBlock error;
     readonly Button save;
-    public Widget? Result {get;private set;}
+    public Widget? Result { get; private set; }
 
-    public EditorWindow(Workspace space,Widget draft,Snapshot? capture=null,bool reset=false,bool imported=false)
+    public EditorWindow(Workspace space, Widget draft, Snapshot? capture = null, bool reset = false, bool imported = false)
     {
-        this.space=space;
-        original=draft;
-        this.reset=reset;
-        snapshot=capture;
-        state=capture==null?space.Last(draft.Id):new Observation{Last=capture};
-        bool editing=space.Find(draft.Id)!=null;
-        Frame(this,editing?"위젯 설정 · lens":"위젯 추가 · lens",790,draft.Target.Kind=="list"?720:595);
-        MinHeight=535; MinWidth=710;
-        MaxHeight=SystemParameters.WorkArea.Height;
-        var isArea=draft.Target.Kind=="area";
-        var isList=draft.Target.Kind=="list";
-        name=new TextBox{Text=draft.Name,MaxLength=180}.Named("위젯 이름");
-        group=new TextBox{Text=draft.Group,MaxLength=60}.Named("그룹");
-        minutes=new TextBox{Text=draft.Interval.ToString(),MaxLength=4}.Named("갱신 주기");
-        limit=new TextBox{Text=draft.Limit.ToString(),MaxLength=3}.Named("표시 행 수");
-        mode=Choice("보기",isArea?["원본 영역"]:["원본 모양","간결하게"],draft.Compact?1:0);
-        manual=Toggle("Chrome에서 직접 보낼 때만 갱신",draft.ManualOnly);
-        top=Toggle("항상 위에 고정",draft.Layout.Top);
-        alerts=isArea?[AlertType.None,AlertType.Change]:isList?
-            [AlertType.None,AlertType.Change,AlertType.NewRow,AlertType.Appears,AlertType.Disappears]:
-            [AlertType.None,AlertType.Change,AlertType.AtMost,AlertType.AtLeast,AlertType.Appears,AlertType.Disappears];
-        rule=Choice("변경 알림",alerts.Select(a=>a switch {
-            AlertType.Change=>isArea?"화면이 달라지면":"내용이 바뀌면",AlertType.NewRow=>"새 행이 보이면",
-            AlertType.Appears=>"문구가 나타나면",AlertType.Disappears=>"문구가 사라지면",
-            AlertType.AtMost=>"숫자가 기준 이하로",AlertType.AtLeast=>"숫자가 기준 이상으로",_=>"알림 끄기"
-        }).ToArray(), Array.IndexOf(alerts,draft.Rule.Mode));
-        term=new TextBox{Text=draft.Rule.Term,MaxLength=128}.Named("알림 값");
-        var criteria=Field("기준 숫자 또는 문구",term);
+        this.space = space;
+        original = draft;
+        this.reset = reset;
+        snapshot = capture;
+        state = capture == null ? space.Last(draft.Id) : new Observation { Last = capture };
+        bool editing = space.Find(draft.Id) != null;
+        Frame(this, editing ? "위젯 설정 · lens" : "위젯 추가 · lens", 790, draft.Target.Kind == "list" ? 720 : 595);
+        MinHeight = Math.Min(535, Height);
+        MinWidth = Math.Min(710, Width);
+        var isArea = draft.Target.Kind == "area";
+        var isList = draft.Target.Kind == "list";
+        name = new TextBox { Text = draft.Name, MaxLength = 180 }.Named("위젯 이름");
+        group = new TextBox { Text = draft.Group, MaxLength = 60 }.Named("그룹");
+        minutes = new TextBox { Text = draft.Interval.ToString(), MaxLength = 4 }.Named("갱신 주기");
+        limit = new TextBox { Text = draft.Limit.ToString(), MaxLength = 3 }.Named("표시 행 수");
+        mode = Choice("보기", isArea ? ["원본 영역"] : ["원본 모양", "간결하게"], draft.Compact ? 1 : 0);
+        manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.ManualOnly);
+        top = Toggle("항상 위에 고정", draft.Layout.Top);
+        alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
+            [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.Appears, AlertType.Disappears] :
+            [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Appears, AlertType.Disappears];
+        rule = Choice("변경 알림", alerts.Select(a => a switch
+        {
+            AlertType.Change => isArea ? "화면이 달라지면" : "내용이 바뀌면",
+            AlertType.NewRow => "새 행이 보이면",
+            AlertType.Appears => "문구가 나타나면",
+            AlertType.Disappears => "문구가 사라지면",
+            AlertType.AtMost => "숫자가 기준 이하로",
+            AlertType.AtLeast => "숫자가 기준 이상으로",
+            _ => "알림 끄기"
+        }).ToArray(), Array.IndexOf(alerts, draft.Rule.Mode));
+        term = new TextBox { Text = draft.Rule.Term, MaxLength = 128 }.Named("알림 값");
+        var criteria = Field("기준 숫자 또는 문구", term);
         void RuleState()
         {
-            criteria.Visibility=SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Appears or AlertType.Disappears
-                ? Visibility.Visible:Visibility.Collapsed;
+            criteria.Visibility = SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Appears or AlertType.Disappears
+                ? Visibility.Visible : Visibility.Collapsed;
         }
         RuleState();
-        rule.SelectionChanged+=(_,_)=>RuleState();
-        var fields=Col(Field("위젯 이름",name),Field("그룹  ·  선택",group),
-            Line(Field("보기",mode),right:Field("갱신 주기 (분)",minutes).WidthOf(128).Marg(left:14)));
-        if(isList)
+        rule.SelectionChanged += (_, _) => RuleState();
+        var fields = Col(Field("위젯 이름", name), Field("그룹  ·  선택", group),
+            Line(Field("보기", mode), right: Field("갱신 주기 (분)", minutes).WidthOf(128).Marg(left: 14)));
+        if (isList)
         {
-            var row=state.Last?.Reading;
-            var headers=draft.Target.Headers;
-            var count=Math.Max(headers.Length,row?.Rows.FirstOrDefault()?.Length??0);
-            if(count>1)
+            var row = state.Last?.Reading;
+            var headers = draft.Target.Headers;
+            var count = Math.Max(headers.Length, row?.Rows.FirstOrDefault()?.Length ?? 0);
+            if (count > 1)
             {
-                var select=new WrapPanel();
-                for(int i=0;i<count;i++)
+                var select = new WrapPanel();
+                for (int i = 0; i < count; i++)
                 {
-                    string header=headers.ElementAtOrDefault(i)??"";
-                    var item=Toggle(header.Length>0?header:$"{i+1}열",draft.Columns.Length==0||draft.Columns.Contains(i));
-                    item.Content=Txt((string)item.Content,12);
-                    item.MaxWidth=145;
-                    item.Checked+=(_,_)=>Draw();
-                    item.Unchecked+=(_,_)=>Draw();
-                    columns.Add((i,item));select.Children.Add(item.Marg(right:10));
+                    string header = headers.ElementAtOrDefault(i) ?? "";
+                    var item = Toggle(header.Length > 0 ? header : $"{i + 1}열", draft.Columns.Length == 0 || draft.Columns.Contains(i));
+                    item.Content = Txt((string)item.Content, 12);
+                    item.MaxWidth = 145;
+                    item.Checked += (_, _) => Draw();
+                    item.Unchecked += (_, _) => Draw();
+                    columns.Add((i, item));
+                    select.Children.Add(item.Marg(right: 10));
                 }
-                fields.Children.Add(Field("간결한 보기와 변경 확인에 쓸 열",select));
+                fields.Children.Add(Field("간결한 보기와 변경 확인에 쓸 열", select));
             }
-            if(row is not null)
+            if (row is not null)
             {
-                var keys=row.Rows.Select(r=>Comparison.RowKey(draft,row,r)).Where(k=>k!="").Concat(draft.RowKeys).Distinct().Take(100).ToArray();
-                if(keys.Length>1)
+                var keys = row.Rows.Select(r => Comparison.RowKey(draft, row, r)).Where(k => k != "").Concat(draft.RowKeys).Distinct().Take(100).ToArray();
+                if (keys.Length > 1)
                 {
-                    var selected=new StackPanel();
-                    foreach(var key in keys)
+                    var selected = new StackPanel();
+                    foreach (var key in keys)
                     {
-                        var item=Toggle(key,draft.RowKeys.Contains(key));
-                        item.Content=Txt(key,12);
-                        item.ToolTip=key;
-                        item.Checked+=(_,_)=>Draw();
-                        item.Unchecked+=(_,_)=>Draw();
-                        rowOptions.Add((key,item));
+                        var item = Toggle(key, draft.RowKeys.Contains(key));
+                        item.Content = Txt(key, 12);
+                        item.ToolTip = key;
+                        item.Checked += (_, _) => Draw();
+                        item.Unchecked += (_, _) => Draw();
+                        rowOptions.Add((key, item));
                         selected.Children.Add(item);
                     }
-                    var list=Scroll(selected);
-                    list.MaxHeight=126;
-                    var selectRows=new Expander{Header="행 고르기  ·  선택하지 않으면 전체",Content=list,IsExpanded=draft.RowKeys.Length>0};
-                    selectRows.SetResourceReference(ForegroundProperty,"Soft");
-                    fields.Children.Add(selectRows.Marg(bottom:12));
+                    var list = Scroll(selected);
+                    list.MaxHeight = 126;
+                    var selectRows = new Expander { Header = "행 고르기  ·  선택하지 않으면 전체", Content = list, IsExpanded = draft.RowKeys.Length > 0 };
+                    selectRows.SetResourceReference(ForegroundProperty, "Soft");
+                    fields.Children.Add(selectRows.Marg(bottom: 12));
                 }
             }
-            fields.Children.Add(Field("최대 표시 행 (1~100)",limit));
+            fields.Children.Add(Field("최대 표시 행 (1~100)", limit));
         }
-        fields.Children.Add(Field("변경 알림",rule));
+        fields.Children.Add(Field("변경 알림", rule));
         fields.Children.Add(criteria);
         fields.Children.Add(top);
-        if(!draft.Url.StartsWith("https://demo.lens.test/",StringComparison.Ordinal)) fields.Children.Add(manual);
-        minutes.IsEnabled=manual.IsChecked!=true;
-        manual.Checked+=(_,_)=>minutes.IsEnabled=false;
-        manual.Unchecked+=(_,_)=>minutes.IsEnabled=true;
+        if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
+            fields.Children.Add(manual);
+        minutes.IsEnabled = manual.IsChecked != true;
+        manual.Checked += (_, _) => minutes.IsEnabled = false;
+        manual.Unchecked += (_, _) => minutes.IsEnabled = true;
 
-        preview=Box(null,"Card",0);
-        preview.Height=188;
-        preview.ClipToBounds=true;
-        var description=imported?
-            "앱에서 새로 열어 확인합니다. Chrome 로그인은 옮겨오지 않습니다. 앱에서 열리지 않으면 직접 갱신을 선택하세요.":
-            isArea?"그림의 변화를 확인합니다. 숫자는 추정하지 않습니다. 원본에서 확대하거나 위치를 다시 정할 수 있습니다.":
-            isList?"표의 첫 열을 기준으로 새 항목을 확인합니다. 위젯 위에서 설정을 다시 바꿀 수 있습니다.":
+        preview = Box(null, "Card", 0);
+        preview.Height = 188;
+        preview.ClipToBounds = true;
+        var description = imported ?
+            "앱에서 새로 열어 확인합니다. Chrome 로그인은 옮겨오지 않습니다. 앱에서 열리지 않으면 직접 갱신을 선택하세요." :
+            isArea ? "그림의 변화를 확인합니다. 숫자는 추정하지 않습니다. 원본에서 확대하거나 위치를 다시 정할 수 있습니다." :
+            isList ? "표의 첫 열을 기준으로 새 항목을 확인합니다. 위젯 위에서 설정을 다시 바꿀 수 있습니다." :
             "변경된 내용은 기록에 남습니다. 기준값을 넘었을 때 한 번만 알립니다.";
-        if(editing && reset)description="기존 기록은 남기고 선택한 위치에서 새 기준으로 시작합니다.";
-        var left=Col(Line(Txt("미리보기",13,"Soft",true),right:Badge(TypeName(draft.Target.Kind))).Marg(bottom:12),
-            preview,Txt(Host(draft.Url),13,"Ink",true).Marg(top:14),Txt(description,12,"Soft",wrap:true).Marg(top:8));
-        if(isList)left.Children.Add(Txt("최대 100행 · 30열",11,"Muted").Marg(top:5));
-        if(imported)
+        if (editing && reset)
+            description = "기존 기록은 남기고 선택한 위치에서 새 기준으로 시작합니다.";
+        var left = Col(Line(Txt("미리보기", 13, "Soft", true), right: Badge(TypeName(draft.Target.Kind))).Marg(bottom: 12),
+            preview, Txt(Host(draft.Url), 13, "Ink", true).Marg(top: 14), Txt(description, 12, "Soft", wrap: true).Marg(top: 8));
+        if (isList)
+            left.Children.Add(Txt("최대 100행 · 30열", 11, "Muted").Marg(top: 5));
+        if (imported)
         {
-            var source=Txt(draft.Url,11,"Muted",wrap:true);
-            source.MaxHeight=76;
-            left.Children.Add(source.Marg(top:8));
+            var source = Txt(draft.Url, 11, "Muted", wrap: true);
+            source.MaxHeight = 76;
+            left.Children.Add(source.Marg(top: 8));
         }
-        var close=Btn("취소",Close);
-        close.IsCancel=true;
-        save=Btn(editing?"저장":"바탕화면에 추가",Save,"Primary",editing?"\uE74E":"\uE710");
-        error=Txt("",12,"Bad",wrap:true);
-        var bottom=Line(error,right:Row(close.Marg(right:8),save)).Marg(top:18);
-        var title=Txt(editing?"위젯 설정":"내 위젯 만들기",22,"Ink",true).Marg(bottom:20);
-        var body=Line(Scroll(fields.Marg(0,0,12)),left:Scroll(left).WidthOf(316).Marg(right:24),top:title,bottom:bottom);
-        Content=body.Marg(24,22,16,22);
-        name.TextChanged+=(_,_)=>Draw();
-        mode.SelectionChanged+=(_,_)=>Draw();
-        limit.TextChanged+=(_,_)=>Draw();
-        Loaded+=(_,_)=>{name.Focus();name.SelectAll();};
+        var close = Btn("취소", Close);
+        close.IsCancel = true;
+        save = Btn(editing ? "저장" : "바탕화면에 추가", Save, "Primary", editing ? "\uE74E" : "\uE710");
+        error = Txt("", 12, "Bad", wrap: true);
+        var bottom = Line(error, right: Row(close.Marg(right: 8), save)).Marg(top: 18);
+        var title = Txt(editing ? "위젯 설정" : "내 위젯 만들기", 22, "Ink", true).Marg(bottom: 20);
+        var body = Width < 710 ?
+            Line(Scroll(Col(left.Marg(bottom: 18), fields).Marg(right: 12)), top: title, bottom: bottom) :
+            Line(Scroll(fields.Marg(0, 0, 12)), left: Scroll(left).WidthOf(316).Marg(right: 24), top: title, bottom: bottom);
+        Content = body.Marg(24, 22, 16, 22);
+        name.TextChanged += (_, _) => Draw();
+        mode.SelectionChanged += (_, _) => Draw();
+        limit.TextChanged += (_, _) => Draw();
+        Loaded += (_, _) => { name.Focus(); name.SelectAll(); };
         Draw();
     }
 
-    AlertType SelectedAlert()=>alerts[Math.Max(0,rule.SelectedIndex)];
+    AlertType SelectedAlert() => alerts[Math.Max(0, rule.SelectedIndex)];
     Widget Draft()
     {
-        _=int.TryParse(minutes.Text,out int interval);
-        _=int.TryParse(limit.Text,out int n);
-        var picks=columns.Where(p=>p.box.IsChecked==true).Select(p=>p.index).ToArray();
-        return original with {Name=name.Text.Trim(),Group=group.Text.Trim(),Interval=interval,Limit=n,
-            Columns=picks.Length==columns.Count?[]:picks, Compact=mode.SelectedIndex==1,
-            RowKeys=rowOptions.Count==0?original.RowKeys:rowOptions.Where(p=>p.box.IsChecked==true).Select(p=>p.key).ToArray(),
-            Layout=original.Layout with{Top=top.IsChecked==true},
-            ManualOnly=manual.IsChecked==true,Rule=new(SelectedAlert(),term.Text.Trim())};
+        _ = int.TryParse(minutes.Text, out int interval);
+        _ = int.TryParse(limit.Text, out int n);
+        var picks = columns.Where(p => p.box.IsChecked == true).Select(p => p.index).ToArray();
+        return original with
+        {
+            Name = name.Text.Trim(),
+            Group = group.Text.Trim(),
+            Interval = interval,
+            Limit = n,
+            Columns = picks.Length == columns.Count ? [] : picks,
+            Compact = mode.SelectedIndex == 1,
+            RowKeys = rowOptions.Count == 0 ? original.RowKeys : rowOptions.Where(p => p.box.IsChecked == true).Select(p => p.key).ToArray(),
+            Layout = original.Layout with
+            {
+                Top = top.IsChecked == true
+            },
+            ManualOnly = manual.IsChecked == true,
+            Rule = new(SelectedAlert(), term.Text.Trim())
+        };
     }
     void Draw()
     {
-        if(preview==null) return;
-        var w=Draft();
-        preview.Child=WidgetBody.Build(w with{Limit=Math.Clamp(w.Limit,1,100)},state);
+        if (preview == null)
+            return;
+        var w = Draft();
+        preview.Child = WidgetBody.Build(w with
+        {
+            Limit = Math.Clamp(w.Limit, 1, 100)
+        }, state);
     }
     void Save()
     {
         try
         {
-            var w=Draft();
+            var w = Draft();
             w.Check();
-            if(columns.Count>0 && columns.All(p=>p.box.IsChecked!=true))
+            if (columns.Count > 0 && columns.All(p => p.box.IsChecked != true))
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");
-            if(state.Last is {} sample && !Comparison.Compatible(w,sample.Reading))
+            if (state.Last is { } sample && !Comparison.Compatible(w, sample.Reading))
                 throw new InvalidDataException("표의 열 제목과 첫 열의 값이 비어 있거나 중복됩니다. 고유한 제목과 행이 있는 표를 골라 주세요.");
-            if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost && state.Last!=null &&
-                Comparison.Number(state.Last.Reading.Text)==null)
+            if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost && state.Last != null &&
+                Comparison.Number(state.Last.Reading.Text) == null)
                 throw new InvalidDataException("숫자 하나가 표시되는 부분을 선택해 주세요.");
-            space.AddOrEdit(w,snapshot,reset);
-            Result=w;
-            DialogResult=true;
+            space.AddOrEdit(w, snapshot, reset);
+            Result = w;
+            DialogResult = true;
         }
-        catch(InvalidDataException ex){error.Text=ex.Message;}
-        catch(Exception){error.Text="저장할 수 없습니다. 디스크와 접근 권한을 확인하세요.";}
+        catch (InvalidDataException ex) { error.Text = ex.Message; }
+        catch (Exception) { error.Text = "저장할 수 없습니다. 디스크와 접근 권한을 확인하세요."; }
     }
 
-    public static Guid? Preview(Window owner,Workspace space,string url,Anchor target,Snapshot sample,Widget? edit=null,bool imported=false,bool update=false)
+    public static Guid? Preview(Window owner, Workspace space, string url, Anchor target, Snapshot sample, Widget? edit = null, bool imported = false, bool update = false)
     {
-        var draft=edit??new Widget{Name=sample.Reading.Caption,Url=url,Target=target,Compact=false};
-        bool changedKind=draft.Target.Kind!=target.Kind;
-        var title=string.IsNullOrWhiteSpace(draft.Name)?Host(url):draft.Name;
-        var clip=sample.Reading.Clip;
-        var layout=draft.Layout;
-        if(edit==null)
+        var draft = edit ?? new Widget { Name = sample.Reading.Caption, Url = url, Target = target, Compact = false };
+        bool changedKind = draft.Target.Kind != target.Kind;
+        var title = string.IsNullOrWhiteSpace(draft.Name) ? Host(url) : draft.Name;
+        var clip = sample.Reading.Clip;
+        var layout = draft.Layout;
+        if (edit == null)
         {
-            var width=(int)Math.Clamp(clip.Width+8,270,520);
-            var height=(int)Math.Clamp(clip.Height*(width-8)/clip.Width+8,126,430);
-            layout=layout with {Width=width,Height=height};
+            var width = (int)Math.Clamp(clip.Width + 8, 270, 520);
+            var height = (int)Math.Clamp(clip.Height * (width - 8) / clip.Width + 8, 126, 430);
+            layout = layout with
+            {
+                Width = width,
+                Height = height
+            };
         }
-        var columns=changedKind?[]:draft.Columns;
-        if(!changedKind && target.Kind=="list" && draft.Target.Headers.Length>0)
+        var columns = changedKind ? [] : draft.Columns;
+        if (!changedKind && target.Kind == "list" && draft.Target.Headers.Length > 0)
         {
-            var matching=columns.Select(i=>draft.Target.Headers.ElementAtOrDefault(i))
-                .Select(name=>Array.IndexOf(target.Headers,name)).Where(i=>i>=0).ToArray();
-            if(matching.Length!=columns.Length && !Ask(owner,"새로운 표에 없는 열이 있습니다. 표시할 열을 다시 고를까요?"))return null;
-            columns=matching;
+            var matching = columns.Select(i => draft.Target.Headers.ElementAtOrDefault(i))
+                .Select(name => Array.IndexOf(target.Headers, name)).Where(i => i >= 0).ToArray();
+            if (matching.Length != columns.Length && !Ask(owner, "새로운 표에 없는 열이 있습니다. 표시할 열을 다시 고를까요?"))
+                return null;
+            columns = matching;
         }
-        draft=draft with{Name=title[..Math.Min(180,title.Length)],Url=url,Target=target,
-            Columns=columns, RowKeys=changedKind?[]:draft.RowKeys, Rule=changedKind?new Alert():draft.Rule, Layout=layout,
-            Compact=!changedKind && draft.Compact};
-        var editor=new EditorWindow(space,draft,sample,!update,imported){Owner=owner};
-        return editor.ShowDialog()==true ? editor.Result?.Id : null;
+        draft = draft with
+        {
+            Name = title[..Math.Min(180, title.Length)],
+            Url = url,
+            Target = target,
+            Columns = columns,
+            RowKeys = changedKind ? [] : draft.RowKeys,
+            Rule = changedKind ? new Alert() : draft.Rule,
+            Layout = layout,
+            Compact = !changedKind && draft.Compact
+        };
+        var editor = new EditorWindow(space, draft, sample, !update, imported) { Owner = owner };
+        return editor.ShowDialog() == true ? editor.Result?.Id : null;
     }
 }
