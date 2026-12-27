@@ -34,17 +34,21 @@ internal static class ChromeImport
     static async Task Invoke(int pid,string window,string button)
     {
         await WaitFor(()=>{
-            var filter=new AndCondition(
-                new PropertyCondition(AutomationElement.ProcessIdProperty,pid),
-                new PropertyCondition(AutomationElement.NameProperty,window));
-            var dialog=AutomationElement.RootElement.FindFirst(TreeScope.Children,filter);
-            if(dialog==null)return false;
-            var item=dialog.FindFirst(TreeScope.Descendants,new AndCondition(
-                new PropertyCondition(AutomationElement.NameProperty,button),
-                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)));
-            if(item==null || !item.Current.IsEnabled)return false;
-            ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-            return true;
+            var filter=new PropertyCondition(AutomationElement.ProcessIdProperty,pid);
+            var owned=new AndCondition(filter,new PropertyCondition(AutomationElement.NameProperty,window),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Window));
+            foreach(AutomationElement root in AutomationElement.RootElement.FindAll(TreeScope.Children,filter))
+            {
+                // UI Automation presents an owned WPF dialog under the manager.
+                var dialog=root.FindFirst(TreeScope.Subtree,owned);
+                var item=dialog?.FindFirst(TreeScope.Descendants,new AndCondition(
+                    new PropertyCondition(AutomationElement.NameProperty,button),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)));
+                if(item==null || !item.Current.IsEnabled)continue;
+                ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                return true;
+            }
+            return false;
         },button);
     }
 
@@ -52,6 +56,16 @@ internal static class ChromeImport
     {
         await WaitFor(()=>InstalledApp()!=null,"native host launch");
         using var app=InstalledApp()!;
+        try { await SaveAndVerify(app); }
+        finally
+        {
+            // The installer test created a fresh QA profile. Never leave a modal
+            // QA window holding the browser open when an assertion fails.
+            if(!app.HasExited && InstalledApp()?.Id==app.Id)app.Kill();
+        }
+    }
+    static async Task SaveAndVerify(Process app)
+    {
         await Invoke(app.Id,"위젯 추가 · lens","바탕화면에 추가");
         var db=Path.Combine(Data,"board.sqlite");
         await WaitFor(()=>File.Exists(db) && !Directory.EnumerateFiles(Path.Combine(Data,"inbox"),"*.clip").Any(),"save");

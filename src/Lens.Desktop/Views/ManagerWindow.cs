@@ -216,7 +216,7 @@ internal sealed partial class ManagerWindow : Window
 
     FrameworkElement Welcome()
     {
-        var intro=Txt("자주 보는 웹을\n바탕화면에 놓으세요",30,"Ink",true);
+        var intro=Txt("자주 보는 부분만 골라\n바탕화면에 놓으세요",30,"Ink",true);
         intro.LineHeight=43;
         intro.TextAlignment=TextAlignment.Center;
         var desc=Txt("페이지를 열고 숫자, 표, 그래프를 고르면 내 PC에서 주기적으로 갱신합니다.",14,"Soft",wrap:true);

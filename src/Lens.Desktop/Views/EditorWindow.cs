@@ -29,7 +29,7 @@ internal sealed class EditorWindow : Window
         snapshot=capture;
         state=capture==null?space.Last(draft.Id):new Observation{Last=capture};
         bool editing=space.Find(draft.Id)!=null;
-        Frame(this,editing?"위젯 설정 · lens":"위젯 추가 · lens",790,650);
+        Frame(this,editing?"위젯 설정 · lens":"위젯 추가 · lens",790,draft.Target.Kind=="list"?720:595);
         MinHeight=535; MinWidth=710;
         MaxHeight=SystemParameters.WorkArea.Height;
         var isArea=draft.Target.Kind=="area";

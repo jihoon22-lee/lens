@@ -32,7 +32,6 @@ internal static class WidgetBody
     static FrameworkElement Value(Widget w,Observation obs,bool miniature)
     {
         var number=obs.Last!.Reading.Text;
-        var label=Txt(w.Name,miniature?12:14,"Soft",true);
         var value=Txt(number,miniature?26:34,"Ink",true);
         value.ToolTip=number;
         var trend=obs.Trend;
@@ -42,7 +41,8 @@ internal static class WidgetBody
             try { delta=(double)(trend[^1]-trend[^2]); }
             catch(OverflowException){delta=(double)trend[^1]-(double)trend[^2];}
         }
-        var panel=Col(label);
+        var panel=Col();
+        if(!miniature) panel.Children.Add(Txt(w.Name,14,"Soft",true));
         if(number.Length<30)
         {
             var scale=new Viewbox {Child=value,Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,
@@ -62,14 +62,14 @@ internal static class WidgetBody
             var diff=d==0?"변동 없음":d.ToString(format,System.Globalization.CultureInfo.InvariantCulture);
             panel.Children.Add(Txt(diff+"   ·   직전 확인 대비",11,d==0?"Muted":"Accent",true));
         }
-        if(trend.Length>=2 && !miniature)
+        if(trend.Length>=2)
         {
             var min=(double)trend.Min();var max=(double)trend.Max();
             var shape=new Polyline{StrokeThickness=2.3,StrokeLineJoin=PenLineJoin.Round,
-                Stretch=Stretch.Fill,Stroke=B("Accent"),Height=30};
+                Stretch=Stretch.Fill,Stroke=B("Accent"),Height=miniature?26:30};
             for(int i=0;i<trend.Length;i++)
                 shape.Points.Add(new Point(i*5,max==min?15:30-((double)trend[i]-min)/(max-min)*30));
-            panel.Children.Add(shape.Marg(top:12));
+            panel.Children.Add(shape.Marg(top:miniature?7:12));
         }
         panel.VerticalAlignment=VerticalAlignment.Center;
         return panel.Marg(miniature?12:18,8,miniature?12:18,8);

@@ -164,7 +164,8 @@ internal sealed class WidgetWindow : Window
             previous=state.Last;config=w;
         }
         var active=Space.IsBusy(id);
-        note.Text=active?"갱신 중…":w.Paused?"일시정지":state.Error!=""?"확인 필요 · 이전 내용":
+        note.Text=active?"갱신 중…":w.Paused?"일시정지":state.Error!=""?
+            state.Last==null?"확인 필요":"이전 내용 · "+Workspace.Time(state.Last.Time):
             w.ManualOnly?"직접 갱신 · "+Workspace.Time(state.Last?.Time):"";
         layers.Children[1].Visibility=note.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
         ToolTip=Space.Summary(w);
