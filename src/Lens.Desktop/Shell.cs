@@ -19,9 +19,10 @@ internal sealed class Shell : IDisposable
     public Workspace Space { get; }
     public int Count=>windows.Count;
     public bool ShortcutRegistered {get;}
-    bool hidden,peeking,editingInbox,disposed;
+    bool hidden,peeking,editingInbox,inboxQueued,disposed;
     Guid? lastAlert;
     public bool IsHidden=>hidden;
+    public bool IsPeeking=>peeking;
 
     internal Shell(string directory,bool system=true)
     {
@@ -49,6 +50,7 @@ internal sealed class Shell : IDisposable
             tray.BalloonTipClicked+=(_,_)=>History(lastAlert);
             SystemEvents.DisplaySettingsChanged+=DisplayChanged;
             SystemEvents.UserPreferenceChanged+=PreferenceChanged;
+            SystemEvents.PowerModeChanged+=PowerChanged;
         }
         manager=new ManagerWindow(this);
         Space.Notify+=AlertUser;
@@ -72,12 +74,18 @@ internal sealed class Shell : IDisposable
         if(manager.WindowState==WindowState.Minimized)manager.WindowState=WindowState.Normal;
         manager.Activate();
     }
-    public void Browse(string url,Widget? w=null)
+    public void Browse(string url,Widget? w=null,bool reselect=false)
     {
         Manage();
-        var browser=new BrowserWindow(Space,url,w,w!=null){Owner=manager};
+        var browser=new BrowserWindow(Space,url,w,w!=null,reselect){Owner=manager};
         browser.ShowDialog();
-        if(hidden&&Count>0)ShowWidgets(true);
+        if(browser.SavedId is {} saved && w==null)Added(saved);
+    }
+    void Added(Guid id)
+    {
+        if(Space.Find(id) is not {} created)return;
+        if(hidden)ShowWidgets(true);
+        manager.ConfirmAdded(created);
     }
     public void Edit(Guid id)
     {
@@ -195,8 +203,8 @@ internal sealed class Shell : IDisposable
                 Add($"{f:P0}",()=>Layout(p=>p with{Zoom=f}),Math.Abs(w.Layout.Zoom-f)<0.001,z);
         }
         menu.Items.Add(new Separator());
-        Add("영역 다시 선택",()=>OpenSource(id));
-        Add("위젯 복제",()=>Space.Duplicate(w));
+        Add("영역 다시 선택",()=>Browse(w.Url,w,true));
+        Add("위젯 복제",()=>{if(Space.Find(id) is {} source)Added(Space.Duplicate(source));});
         Add("위젯 삭제…",()=>{
             Manage();
             if(Ask(manager,"‘"+w.Name+"’ 위젯과 이 위젯의 변경 기록을 삭제할까요?"))Space.Delete(w.Id);
@@ -213,12 +221,16 @@ internal sealed class Shell : IDisposable
     {
         if(tray==null)return;
         lastAlert=widget.Id;
-        tray.BalloonTipTitle="lens · "+widget.Name;
+        tray.BalloonTipTitle="lens · "+widget.Name[..Math.Min(54,widget.Name.Length)];
         tray.BalloonTipText=widget.Target.Kind=="area"?"관심 영역이 달라졌습니다.":change.After.Length==0?
             "표시 내용이 바뀌었습니다.":change.After[..Math.Min(change.After.Length,158)];
         tray.ShowBalloonTip(4500);
     }
     void DisplayChanged(object? sender,EventArgs e) => Application.Current?.Dispatcher.BeginInvoke(Relocate);
+    void PowerChanged(object? sender,PowerModeChangedEventArgs e)
+    {
+        if(e.Mode==PowerModes.Resume)Application.Current?.Dispatcher.BeginInvoke(Space.Resume);
+    }
     public void Relocate(){foreach(var win in windows.Values)win.Relocate();}
     void PreferenceChanged(object? sender,UserPreferenceChangedEventArgs e)
     {
@@ -236,7 +248,8 @@ internal sealed class Shell : IDisposable
     public void ProcessInbox()
     {
         var dir=Path.Combine(folder,"inbox");
-        if(disposed||editingInbox||!Directory.Exists(dir))return;
+        if(disposed||!Directory.Exists(dir))return;
+        if(editingInbox){inboxQueued=true;return;}
         editingInbox=true;
         try
         {
@@ -256,14 +269,29 @@ internal sealed class Shell : IDisposable
                     if(editor==null || editor.ShowDialog()==true)
                     {
                         var edit=editor?.Update;
-                        EditorWindow.Preview(manager,Space,clip.Url,clip.Anchor,sample,edit,true,edit!=null);
+                        if(EditorWindow.Preview(manager,Space,clip.Url,clip.Anchor,sample,edit,true,edit!=null) is {} saved && edit==null)
+                            Added(saved);
                     }
                     File.Delete(file);
                 }
-                catch(Exception){Warn(manager,"전송된 조각을 열 수 없습니다. Chrome에서 다시 선택하세요.");}
+                catch(Exception)
+                {
+                    // Quarantine only a recognized inbox file. Never loop an unreadable
+                    // item through the editor on every subsequent app start.
+                    try{if(File.Exists(file))File.Move(file,file+".unreadable");}catch(IOException){}catch(UnauthorizedAccessException){}
+                    Warn(manager,"전송된 조각을 열 수 없습니다. Chrome에서 다시 선택하세요.");
+                }
             }
         }
-        finally{editingInbox=false;}
+        finally
+        {
+            editingInbox=false;
+            if(inboxQueued && !disposed)
+            {
+                inboxQueued=false;
+                Application.Current.Dispatcher.BeginInvoke(ProcessInbox);
+            }
+        }
     }
 
     public void Quit(){Dispose();Application.Current.Shutdown();}
@@ -275,6 +303,7 @@ internal sealed class Shell : IDisposable
         {
             SystemEvents.DisplaySettingsChanged-=DisplayChanged;
             SystemEvents.UserPreferenceChanged-=PreferenceChanged;
+            SystemEvents.PowerModeChanged-=PowerChanged;
             if(ShortcutRegistered)Win.Unregister(receiver.Handle);
             receiver.Dispose();
         }

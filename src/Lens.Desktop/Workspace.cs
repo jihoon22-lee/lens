@@ -13,6 +13,7 @@ internal sealed class Workspace : IDisposable
     readonly Dictionary<Guid,Observation> observations=[];
     readonly Dictionary<Guid,long> versions=[];
     readonly HashSet<Guid> busy=[];
+    readonly HashSet<Guid> retryAfterResume=[];
     DateTimeOffset lastTick=DateTimeOffset.MinValue;
     public Options Options {get;private set;}
     public event Action<Guid>? Changed;
@@ -77,11 +78,12 @@ internal sealed class Workspace : IDisposable
         versions[id]=versions.GetValueOrDefault(id)+1;
         Changed?.Invoke(id);
     }
-    public void Duplicate(Widget w)
+    public Guid Duplicate(Widget w)
     {
         var copy=w with {Id=Guid.NewGuid(),Name=w.Name[..Math.Min(170,w.Name.Length)]+" · 복사",
             Layout=w.Layout with {Placed=false,Hidden=false,Locked=false,PassThrough=false}};
         Set(copy,Last(w.Id));
+        return copy.Id;
     }
     public void Restore(Backup backup)
     {
@@ -116,6 +118,21 @@ internal sealed class Workspace : IDisposable
         }
         lastTick=now;
         _=Refresh(widgets.Values.Where(w=>Schedule.Next(w,Last(w.Id))<=now));
+    }
+    public void Resume()
+    {
+        if(closed)return;
+        var available=widgets.Values.Where(w=>!w.ManualOnly&&!w.Paused).ToArray();
+        var now=DateTimeOffset.UtcNow;
+        lastTick=now;
+        foreach(var w in available)
+        {
+            observations[w.Id]=Schedule.AfterInterruption(w,Last(w.Id),now);
+            if(!busy.Contains(w.Id))continue;
+            versions[w.Id]=versions.GetValueOrDefault(w.Id)+1;
+            retryAfterResume.Add(w.Id);
+        }
+        _=Refresh(available);
     }
     public Task RefreshOne(Widget w)=>Find(w.Id) is {} latest ? Refresh([latest]):Task.CompletedTask;
     public Task RefreshVisible()=>Refresh(widgets.Values.Where(w=>!w.Paused));
@@ -156,6 +173,9 @@ internal sealed class Workspace : IDisposable
         finally
         {
             foreach(var w in batch){busy.Remove(w.Id);if(!closed)Changed?.Invoke(w.Id);}
+            if(!closed && retryAfterResume.Count>0)
+                _=Refresh(batch.Where(w=>retryAfterResume.Remove(w.Id))
+                    .Select(w=>Find(w.Id)).OfType<Widget>().Where(w=>!w.Paused));
         }
     }
     public static string Time(DateTimeOffset? moment)=>moment?.LocalDateTime.ToString("MM.dd HH:mm")??"기록 없음";

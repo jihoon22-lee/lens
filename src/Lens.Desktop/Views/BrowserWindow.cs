@@ -19,12 +19,14 @@ internal sealed class BrowserWindow : Window
     CoreWebView2? web;
     bool picking,reading,closing;
     int generation;
-    bool highlight;
-    public BrowserWindow(Workspace workspace,string start,Widget? original=null,bool highlight=false)
+    bool highlight,reselect;
+    public Guid? SavedId {get;private set;}
+    public BrowserWindow(Workspace workspace,string start,Widget? original=null,bool highlight=false,bool reselect=false)
     {
         this.space=workspace;
         existing=original;
         this.highlight=highlight;
+        this.reselect=reselect;
         Frame(this,"웹에서 선택 · lens",Math.Min(1220,SystemParameters.WorkArea.Width-30),
             Math.Min(860,SystemParameters.WorkArea.Height-30));
         MinWidth=680;MinHeight=460;
@@ -77,6 +79,12 @@ internal sealed class BrowserWindow : Window
         status.Text="영역 선택으로 시작하세요. 클릭하거나 드래그해 조각을 만들 수 있습니다.";
         if(!highlight||existing==null || !Wire.SamePage(existing.Url,web.Source)) return;
         highlight=false;
+        if(reselect)
+        {
+            reselect=false;
+            await TogglePick();
+            return;
+        }
         for(int i=0;i<10;i++)
         {
             await Task.Delay(300);
@@ -121,7 +129,16 @@ internal sealed class BrowserWindow : Window
             var data=await tools.Take();
             if(data==null || stamp!=generation || closing)return;
             SelectionState(false);
-            if(!data.Ready){status.Text="선택을 취소했습니다.";return;}
+            if(!data.Ready)
+            {
+                status.Text=data.Error switch
+                {
+                    "cancelled"=>"선택을 취소했습니다.",
+                    "changed"=>"선택 중 페이지 내용이 바뀌었습니다. 다시 선택해 주세요.",
+                    _=>"영역이 너무 크거나 화면을 벗어났습니다. 범위를 조절해 주세요."
+                };
+                return;
+            }
             var url=web.Source;
             if(!Wire.IsWeb(url))return;
             var image=await PageTools.Capture(web,data.Reading!.Clip);
@@ -134,7 +151,8 @@ internal sealed class BrowserWindow : Window
                 return;
             }
             if(stamp!=generation || closing || url!=web.Source)return;
-            if(EditorWindow.Preview(this,space,url,data.Anchor!,sample,existing))
+            SavedId=EditorWindow.Preview(this,space,url,data.Anchor!,sample,existing);
+            if(SavedId!=null)
                 Close();
             else status.Text="범위를 바꾸려면 영역 선택을 다시 누르세요.";
         }

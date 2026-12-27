@@ -3,6 +3,12 @@ import { Anchor, Result, Rect, eligible, describe, read, visible, locate, region
 type Close = (r: Result | {error:string}) => void
 let stop: (() => void) | null = null
 let finished: Result | null = null
+let generation=0
+let latest: (()=>boolean) | null = null
+
+export function stillSelected() {
+  return latest?.() ?? false
+}
 const msg:Record<string,string> = {
   private:'입력란·동영상·외부 프레임은 제외하고 선택하세요.',
   size:'영역을 줄이거나 작은 요소를 골라 주세요.', missing:'대상을 다시 골라 주세요.'
@@ -31,7 +37,9 @@ function relativeTo(el: Element, r: Rect) {
 
 export function begin(done?: Close) {
   stop?.()
+  const current=++generation
   finished = null
+  latest=null
   const host = createNode('div',document.documentElement)
   host.setAttribute('data-lens-menu','')
   host.style.cssText='all:initial!important;display:block!important;position:fixed!important;top:0!important;left:0!important;width:0!important;height:0!important;z-index:2147483647!important;pointer-events:none!important;'
@@ -47,7 +55,7 @@ export function begin(done?: Close) {
     const b = createNode('button',bar,name)
     b.title=tip
     b.setAttribute('aria-label',tip)
-    b.addEventListener('click', e=>{e.preventDefault();e.stopPropagation();run()})
+    b.addEventListener('click', e=>{if(!e.isTrusted)return;e.preventDefault();e.stopPropagation();run()})
     return b
   }
   let hover: Element | null=null
@@ -61,7 +69,11 @@ export function begin(done?: Close) {
     events.abort()
     host.remove()
     stop=null
-    requestAnimationFrame(()=>requestAnimationFrame(()=>{finished=result;done?.(result)}))
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(generation!==current)return
+      finished=result
+      done?.(result)
+    }))
   }
   function select(el:Element|null,custom?:Rect){
     pick=el
@@ -90,6 +102,12 @@ export function begin(done?: Close) {
       label.textContent=msg[data.error]
       return
     }
+    const url=location.href
+    latest=()=>{
+      if(location.href!==url || !el.isConnected)return false
+      const next=read(el,data.anchor)
+      return 'reading' in next && JSON.stringify(next.reading)===JSON.stringify(data.reading)
+    }
     finish(data)
   }
   const save=act('미리보기','미리보기 (Enter)',accept)
@@ -108,7 +126,7 @@ export function begin(done?: Close) {
   }
   function watch<K extends keyof DocumentEventMap>(key:K,handler:(e:DocumentEventMap[K])=>void) {
     document.addEventListener(key,e=>{
-      if (e.composedPath().includes(host)) return
+      if (!e.isTrusted || e.composedPath().includes(host)) return
       handler(e)
     },{capture:true,signal:events.signal})
   }
@@ -168,7 +186,12 @@ function resolve(a:Anchor, focus=false):Result {
   if(focus) el.animate([{outline:'4px solid #08bda3'},{outline:'4px solid transparent'}],{duration:2100})
   return read(el,a)
 }
-function take() {const r=finished;finished=null;return r}
+function take() {
+  const r=finished
+  finished=null
+  if (r && 'reading' in r && !stillSelected())return {error:'changed'}
+  return r
+}
 export const picker = {begin, take, resolve, cancel:()=>stop?.()}
 const styles = [
   '*{box-sizing:border-box} [hidden]{display:none!important}',

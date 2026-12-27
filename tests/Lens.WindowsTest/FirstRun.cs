@@ -14,11 +14,26 @@ using Lens.Core;
 using Lens.Desktop;
 using Lens.Desktop.Views;
 using Microsoft.Web.WebView2.Wpf;
+using Microsoft.Web.WebView2.Core;
+using System.Text.Json;
 using Win=Lens.Desktop.Platform.Windows;
 using Forms=System.Windows.Forms;
 
 internal static class FirstRun
 {
+    internal static async Task Pick(CoreWebView2 page,string target)
+    {
+        var json=await page.ExecuteScriptAsync("(()=>{const r=("+target+").getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()");
+        var coords=JsonSerializer.Deserialize<double[]>(json)!;
+        await page.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+            JsonSerializer.Serialize(new {type="mouseMoved",x=coords[0],y=coords[1]}));
+        foreach(string type in new[]{"mousePressed","mouseReleased"})
+            await page.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                JsonSerializer.Serialize(new {type,x=coords[0],y=coords[1],button="left",buttons=type=="mousePressed"?1:0,clickCount=1}));
+        foreach(string type in new[]{"keyDown","keyUp"})
+            await page.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
+                JsonSerializer.Serialize(new {type,key="Enter",code="Enter",windowsVirtualKeyCode=13}));
+    }
     static IEnumerable<T> Elements<T>(DependencyObject parent)
     {
         if(parent is T instance)yield return instance;
@@ -50,21 +65,30 @@ internal static class FirstRun
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             await Wait(()=>Button(browser,"영역 선택").IsEnabled,"select");
             var page=Elements<WebView2>(browser).Single().CoreWebView2;
+            await page.ExecuteScriptAsync("""
+            window.testInput=[];
+            for(const type of ['pointerdown','pointerup','keydown'])
+              window.addEventListener(type,e=>window.testInput.push([type,e.isTrusted,e.target.id,e.key]),true)
+            """);
             Click(browser,"영역 선택");
             for(int i=0;i<=100;i++)
             {
-                if(await page.ExecuteScriptAsync("!!document.querySelector('[data-lens-menu]')")=="true")break;
+                if(await page.ExecuteScriptAsync("document.hasFocus() && !!document.querySelector('[data-lens-menu]')")=="true")break;
                 if(i==100)throw new Exception("picker did not start");
                 await Task.Delay(70);
             }
-            await page.ExecuteScriptAsync("""
-            (()=>{
-              const r=document.getElementById('free').getBoundingClientRect();
-              for (const type of ['pointerdown','pointerup']) document.dispatchEvent(new PointerEvent(type,{clientX:r.left+4,clientY:r.top+4}));
-              document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
-            })()
-            """);
-            await Wait(()=>Application.Current.Windows.OfType<EditorWindow>().Any(e=>e.IsVisible),"editor");
+            await Task.Delay(120);
+            await Pick(page,"document.getElementById('free')");
+            try { await Wait(()=>Application.Current.Windows.OfType<EditorWindow>().Any(e=>e.IsVisible),"editor"); }
+            catch
+            {
+                Console.Error.WriteLine("Picker state: "+await page.ExecuteScriptAsync("""
+                    ({menu:!!document.querySelector('[data-lens-menu]'),geometry:document.querySelector('#free').getBoundingClientRect().toJSON(),
+                      viewport:[innerWidth,innerHeight],focus:document.hasFocus(),events:window.testInput})
+                    """));
+                Console.Error.WriteLine("Browser controls: "+string.Join(" / ",Elements<TextBlock>(browser).Select(b=>b.Text)));
+                throw;
+            }
             var modal=Application.Current.Windows.OfType<EditorWindow>().Single(e=>e.IsVisible);
             await UiTest.Shot(modal,"preview");
             var count=shell.Space.Widgets.Count();

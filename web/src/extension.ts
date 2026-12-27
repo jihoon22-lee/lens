@@ -1,8 +1,9 @@
-import {picker} from './picker'
+import {picker,stillSelected} from './picker'
 
-const local = globalThis as typeof globalThis & {cancelLens?:()=>void}
+const local = globalThis as typeof globalThis & {cancelLens?:()=>void; checkLens?:()=>boolean}
 local.cancelLens?.()
 local.cancelLens=picker.cancel
+local.checkLens=stillSelected
 picker.begin(async result=>{
   if ('error' in result) return
   const {x,y,width,height}=result.reading.clip

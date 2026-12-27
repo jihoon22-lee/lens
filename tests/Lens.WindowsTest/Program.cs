@@ -25,6 +25,8 @@ internal static class Program
                     case ["--profile-read"]:await FieldTest.ProfileCheck(false);break;
                     case ["--sites"]:await FieldTest.Sites();break;
                     case ["--verify-import"]:await ChromeImport.Verify();break;
+                    case ["--recovery"]:await TestRecovery();break;
+                    case ["--first-run-sweep"]:await UiTest.RepeatFirstRun();break;
                     case ["--soak",var count]:await FieldTest.Soak(int.Parse(count));break;
                     case []:await Test();break;
                     default:throw new ArgumentException("Unknown check");
@@ -71,14 +73,7 @@ internal static class Program
         var tools=new PageTools(view);
         await tools.Attach();
         await tools.Eval("LensPick.begin()");
-        await tools.Eval("""
-        (()=>{
-          const r=document.getElementById('free').getBoundingClientRect();
-          for (const type of ['pointerdown','pointerup']) document.dispatchEvent(new PointerEvent(type,{clientX:r.left+3,clientY:r.top+3}));
-          document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
-          return true;
-        })()
-        """);
+        await FirstRun.Pick(view,"document.getElementById('free')");
         await Task.Delay(250);
         var result=await tools.Take();
         if(result?.Ready!=true)throw new Exception("pick failed "+result?.Error);
@@ -95,7 +90,12 @@ internal static class Program
         var parallel=await Task.WhenAll(pages);
         if(pool.PeakSurfaces!=2 || parallel.SelectMany(rows=>rows).Any(row=>row.Sample==null))throw new Exception("concurrency failed");
         Console.WriteLine("parallel queue peak "+pool.PeakSurfaces);
-        await UiTest.Run(widget,shots[0].Sample!);
+        var chart=widget with{Id=Guid.NewGuid(),Name="시간별 이용 현황",Target=new Anchor{
+            Kind="area",Tag="svg",Attrs=new(){["id"]="graph"}}};
+        var diagram=(await pool.RefreshPage([chart])).Single();
+        if(diagram.Sample==null)throw new Exception(diagram.Error);
+        await UiTest.Run(widget,shots[0].Sample!,chart,diagram.Sample);
+        await TestRecovery();
         async Task Verify(int x, int expected)
         {
             var bytes = await surf.Capture(new Clip(x, 0, 75, 45));
@@ -105,4 +105,5 @@ internal static class Program
             if (actual != expected) throw new Exception($"Expected {expected:x6}");
         }
     }
+    static Task TestRecovery()=>RecoveryTest.Run(Path.Combine(AppContext.BaseDirectory,"recovery-"+Guid.NewGuid().ToString("N")));
 }

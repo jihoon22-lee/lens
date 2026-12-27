@@ -14,12 +14,15 @@ internal sealed partial class ManagerWindow : Window
     Workspace Space=>shell.Space;
     readonly StackPanel nav=new();
     readonly Grid page=new();
+    readonly Border confirmation=new(){Visibility=Visibility.Collapsed};
     readonly DispatcherTimer render=new(){Interval=TimeSpan.FromMilliseconds(140)};
+    readonly DispatcherTimer dismiss=new(){Interval=TimeSpan.FromSeconds(10)};
     string section="all";
     string query="";
     Guid? historyId;
     bool exiting;
     readonly TextBox search=new(){MinHeight=34};
+    Button? peek;
     WrapPanel? cards;
     public ManagerWindow(Shell desktop)
     {
@@ -34,7 +37,8 @@ internal sealed partial class ManagerWindow : Window
             Btn("트레이에서 계속 실행",Hide,"Quiet","\uE74A","창을 숨겨도 계속 갱신합니다.")).Marg(top:10)),"Card",13,0,"Stroke");
         side.BorderThickness=new Thickness(0,0,1,0);
         side.Width=194;
-        Content=Line(page.Marg(28,24,24,22),left:side);
+        Content=Line(Line(page,top:confirmation.Marg(bottom:14)).Marg(28,24,24,22),left:side);
+        dismiss.Tick+=(_,_)=>Dismiss();
         search.Named("위젯 검색");
         search.ToolTip="이름, 그룹, 웹사이트 검색";
         search.TextChanged+=(_,_)=>{query=search.Text;RefreshCards();};
@@ -49,7 +53,25 @@ internal sealed partial class ManagerWindow : Window
         };
     }
 
-    public void Destroy(){exiting=true;render.Stop();Close();}
+    public void Destroy(){exiting=true;render.Stop();dismiss.Stop();Close();}
+    void Dismiss()
+    {
+        dismiss.Stop();
+        confirmation.Child=null;
+        confirmation.Visibility=Visibility.Collapsed;
+    }
+    public void ConfirmAdded(Widget w)
+    {
+        Navigate("all");
+        string message=shell.ShortcutRegistered?"Ctrl + Alt + L로 위젯을 모아 볼 수 있습니다.":"위젯을 모아 보거나 창을 숨기고 배치해 보세요.";
+        var label=Col(Txt(w.Name+" 위젯을 바탕화면에 추가했습니다.",13,"Accent",true),
+            Txt(message,12,"Soft",wrap:true).Marg(top:3));
+        confirmation.Child=Box(Line(label,right:Row(Btn("위젯 보기",()=>{
+            Dismiss();Hide();shell.ShowWidgets(true);
+        },"Quiet"),Tool("\uE711","닫기",Dismiss))),"Mint",10,10,null);
+        confirmation.Visibility=Visibility.Visible;
+        dismiss.Start();
+    }
     public void ScheduleRefresh()
     {
         if(!exiting&&IsVisible&&!render.IsEnabled)render.Start();
@@ -60,6 +82,7 @@ internal sealed partial class ManagerWindow : Window
     }
     void Navigate(string next)
     {
+        Dismiss();
         section=next;
         search.Text="";
         Redraw(true);
@@ -99,7 +122,10 @@ internal sealed partial class ManagerWindow : Window
     void Redraw(bool full)
     {
         if(exiting)return;
+        var before=section;
         Navigation();
+        full|=before!=section;
+        if(peek!=null)peek.Content=PeekLabel();
         if(!full && section=="settings")return;
         if(!full && cards!=null && Space.Widgets.Any() && section!="history")
         {
@@ -118,7 +144,8 @@ internal sealed partial class ManagerWindow : Window
         var add=Btn("위젯 추가",()=>shell.Browse(""),"Primary","\uE710");
         var head=Line(Txt(title,25,"Ink",true),right:Row(
             Tool("\uE72C","모두 갱신",()=>_=Space.RefreshVisible()).Marg(right:6),add)).Marg(bottom:19);
-        var peek=Btn(shell.IsHidden?"위젯 표시":"모아 보기 / 숨기기",shell.ToggleWidgets,"Quiet","\uE7F4");
+        peek=Btn("위젯 모아 보기 / 숨기기",shell.ToggleWidgets,"Quiet");
+        peek.Content=PeekLabel();
         peek.ToolTip=shell.ShortcutRegistered?"Ctrl + Alt + L":"다른 앱에서 단축키를 사용하고 있습니다.";
         var line=Line(search,left:Row(Glyph("\uE721",14,"Muted").Marg(right:7),Txt("검색",12,"Soft").Marg(right:12)),right:peek.Marg(12));
         cards=new WrapPanel();
@@ -128,6 +155,8 @@ internal sealed partial class ManagerWindow : Window
         page.Children.Add(Line(scroller,top:Col(head,line).Marg(bottom:19)));
         RefreshCards();
     }
+    FrameworkElement PeekLabel()=>Row(Glyph("\uE7F4",14).Marg(right:8),
+        Txt(shell.IsHidden?"위젯 표시":shell.IsPeeking?"위젯 숨기기":"모아 보기",13,"Soft",true));
     void SizeCards()
     {
         if(cards==null||cards.ActualWidth<100)return;

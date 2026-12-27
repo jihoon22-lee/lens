@@ -185,7 +185,7 @@ internal sealed class EditorWindow : Window
         catch(Exception){error.Text="저장할 수 없습니다. 디스크와 접근 권한을 확인하세요.";}
     }
 
-    public static bool Preview(Window owner,Workspace space,string url,Anchor target,Snapshot sample,Widget? edit=null,bool imported=false,bool update=false)
+    public static Guid? Preview(Window owner,Workspace space,string url,Anchor target,Snapshot sample,Widget? edit=null,bool imported=false,bool update=false)
     {
         var draft=edit??new Widget{Name=sample.Reading.Caption,Url=url,Target=target,Compact=false};
         bool changedKind=draft.Target.Kind!=target.Kind;
@@ -198,9 +198,18 @@ internal sealed class EditorWindow : Window
             var height=(int)Math.Clamp(clip.Height*(width-8)/clip.Width+8,126,430);
             layout=layout with {Width=width,Height=height};
         }
+        var columns=changedKind?[]:draft.Columns;
+        if(!changedKind && target.Kind=="list" && draft.Target.Headers.Length>0)
+        {
+            var matching=columns.Select(i=>draft.Target.Headers.ElementAtOrDefault(i))
+                .Select(name=>Array.IndexOf(target.Headers,name)).Where(i=>i>=0).ToArray();
+            if(matching.Length!=columns.Length && !Ask(owner,"새로운 표에 없는 열이 있습니다. 표시할 열을 다시 고를까요?"))return null;
+            columns=matching;
+        }
         draft=draft with{Name=title[..Math.Min(180,title.Length)],Url=url,Target=target,
-            Columns=update?draft.Columns:[], RowKeys=update?draft.RowKeys:[], Rule=changedKind?new Alert():draft.Rule, Layout=layout,
+            Columns=columns, RowKeys=changedKind?[]:draft.RowKeys, Rule=changedKind?new Alert():draft.Rule, Layout=layout,
             Compact=!changedKind && draft.Compact};
-        return new EditorWindow(space,draft,sample,!update,imported){Owner=owner}.ShowDialog()==true;
+        var editor=new EditorWindow(space,draft,sample,!update,imported){Owner=owner};
+        return editor.ShowDialog()==true ? editor.Result?.Id : null;
     }
 }

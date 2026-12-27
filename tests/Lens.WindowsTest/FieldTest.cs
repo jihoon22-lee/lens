@@ -21,6 +21,9 @@ internal static class FieldTest
         if(set) await page.Page.ExecuteScriptAsync("localStorage.setItem('lens-fixture','saved')");
         if(await page.Page.ExecuteScriptAsync("localStorage.getItem('lens-fixture')")!="\"saved\"")
             throw new Exception("profile not restored");
+        await using var local=new RecoveryTest.Fixture(set?RecoveryTest.Page.SetPreference:RecoveryTest.Page.CheckPreference);
+        await page.Navigate(local.Address,1100,760);
+        if(!set && page.Page.DocumentTitle!="mint")throw new Exception("synthetic site preference was not restored");
         Console.WriteLine(set?"Isolated origin saved":"Isolated origin reused across processes");
     }
 
@@ -47,18 +50,10 @@ internal static class FieldTest
                         """));
                     if(!(await control.Eval("[...document.querySelectorAll('h1')].some(h=>h.clientHeight>0)")).GetBoolean())
                         throw new Exception("page has no visible heading");
+                    const string heading="[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0)";
+                    await control.Eval(heading+".scrollIntoView({block:'center',behavior:'instant'});true");
                     await control.Eval("LensPick.begin()");
-                    await control.Eval("""
-                    (()=>{
-                      const heading=[...document.querySelectorAll('h1')].find(h=>h.clientHeight>0);
-                      heading.scrollIntoView({block:'center',behavior:'instant'});
-                      const r=heading.getBoundingClientRect();
-                      for (const type of ['pointerdown','pointerup'])
-                        document.dispatchEvent(new PointerEvent(type,{clientX:r.left+4,clientY:r.top+4}));
-                      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
-                      return true;
-                    })()
-                    """);
+                    await FirstRun.Pick(surf.Page,heading);
                     await Task.Delay(700);
                     var selection=await control.Take();
                     if(selection?.Ready!=true)throw new Exception("selection missing");

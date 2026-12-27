@@ -112,3 +112,23 @@ test('do not accept a different unlabelled div after all peers have disappeared'
   await page.evaluate(()=>document.querySelector('div')!.remove())
   expect(await resolve(page,anchor)).toEqual({error:'missing'})
 })
+test('page-dispatched input cannot confirm a selection',async({page})=>{
+  await start(page,'<button id="plain">choose</button>')
+  await page.evaluate(()=>{
+    const rect=document.querySelector('button')!.getBoundingClientRect()
+    for (const type of ['pointerdown','pointerup'])
+      document.dispatchEvent(new PointerEvent(type,{clientX:rect.left+4,clientY:rect.top+4}))
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))
+  })
+  await page.waitForTimeout(100)
+  expect(await page.evaluate(()=>window.LensPick.take())).toBeNull()
+  await page.getByText('choose').click()
+  expect((await finish(page)).reading.text).toBe('choose')
+})
+test('the selected content must remain unchanged through preview',async({page})=>{
+  await start(page,'<div id="target">50</div>')
+  await page.locator('#target').click()
+  await page.keyboard.press('Enter')
+  await page.evaluate(()=>document.querySelector('#target')!.textContent='other')
+  expect(await (await page.waitForFunction(()=>window.LensPick.take())).jsonValue()).toEqual({error:'changed'})
+})

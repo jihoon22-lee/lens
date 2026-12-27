@@ -35,13 +35,14 @@ async function forward(m:Pick,s:chrome.runtime.MessageSender) {
     if(current?.id!==tab.id||current?.url!==m.url)return false
     const [r]=await chrome.scripting.executeScript({
       target:{tabId:tab.id!,documentIds:[s.documentId!]},
-      func:()=>[location.href,innerWidth,innerHeight,scrollX,scrollY,document.visibilityState] as const
+      func:()=>[location.href,innerWidth,innerHeight,scrollX,scrollY,document.visibilityState,
+        (globalThis as typeof globalThis & {checkLens?:()=>boolean}).checkLens?.()===true] as const
     })
     const view=r.result
     return view && view[0]===m.url && view[1]===w && view[2]===h &&
-      view[3]+x===m.result.reading.clip.x && view[4]+y===m.result.reading.clip.y && view[5]==='visible'
+      view[3]+x===m.result.reading.clip.x && view[4]+y===m.result.reading.clip.y && view[5]==='visible' && view[6]
   }
-  const moved='탭이 바뀌었습니다. 다시 선택해 주세요.'
+  const moved='탭이나 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.'
   if(!await ownsPage()) throw Error(moved)
   const screenshot=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'})
   if(!await ownsPage()) throw Error(moved)

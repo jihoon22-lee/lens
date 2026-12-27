@@ -20,6 +20,15 @@ internal sealed class RenderSurface : IDisposable
         controller.Bounds=new Rectangle(0,0,1200,800);
         controller.IsVisible=true;
         PageTools.Configure(Page,false);
+        // These filters belong to the background document only. Interactive login
+        // and forms in the user's browser use a different WebView2 controller.
+        Page.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
+            CoreWebView2WebResourceRequestSourceKinds.Document);
+        Page.WebResourceRequested+=(_,e)=>
+        {
+            if(e.Request.Method is "GET" or "HEAD" or "OPTIONS")return;
+            e.Response=environment.CreateWebResourceResponse(null,405,"Method Not Allowed","Allow: GET, HEAD, OPTIONS");
+        };
     }
     public async Task Navigate(string url,int width,int height)
     {
@@ -28,7 +37,8 @@ internal sealed class RenderSurface : IDisposable
             height=Math.Clamp(height,240,4096),deviceScaleFactor=1,mobile=false});
         await Page.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride",window).WaitAsync(TimeSpan.FromSeconds(4));
         var loaded=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Complete(object? s, CoreWebView2NavigationCompletedEventArgs e) => loaded.TrySetResult(e.IsSuccess);
+        void Complete(object? s, CoreWebView2NavigationCompletedEventArgs e) =>
+            loaded.TrySetResult(e.IsSuccess && e.HttpStatusCode<400);
         void CheckOrigin(object? s,CoreWebView2NavigationStartingEventArgs e)
         {
             if(!Wire.SameSite(url,e.Uri))

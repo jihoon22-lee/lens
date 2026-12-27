@@ -37,11 +37,14 @@ test('Chrome action → isolated selection → native messaging transfers only t
     }))
     const ext=windows ? join(process.env.LOCALAPPDATA!,'Programs','LensWidgets-QA','app','extension') : resolve('dist/extension')
     if(windows)expect(await readFile(join(ext,'worker.js'),'utf8')).toContain('io.github.lens.widgets_qa')
+    console.log('Starting isolated Chrome')
     const context=await chromium.launchPersistentContext(profile,{
       channel:'chromium',headless:true,deviceScaleFactor:1.25,
       args:['--enable-unsafe-extension-debugging','--disable-extensions-except='+ext,'--load-extension='+ext]
     })
     try {
+      context.setDefaultTimeout(15000)
+      console.log('Waiting for extension service worker')
       const worker=context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker')
       await expect.poll(()=>worker.evaluate(()=>chrome.action.onClicked.hasListeners())).toBe(true)
       const tab=context.pages()[0]
@@ -50,12 +53,16 @@ test('Chrome action → isolated selection → native messaging transfers only t
       const {targetInfos}=await browser.send("Target.getTargets",{filter:[{type:"tab"}]})
       const targetInfo=targetInfos.find(t=>t.url===tab.url())!
       expect(targetInfo).toBeTruthy()
+      console.log('Triggering extension action')
       await browser.send('Extensions.triggerAction',{id,targetId:targetInfo.targetId})
       await expect(tab.locator('[data-lens-menu]')).toHaveCount(1)
       await tab.locator('#seats').click()
       await tab.keyboard.press('Enter')
+      console.log('Waiting for the native host reply')
       await expect(tab.getByRole('status')).toContainText('미리보기',{timeout:15000})
       if(windows) {
+        console.log('Closing the source tab and verifying the installed app')
+        await context.newPage()
         await tab.close()
         const {stdout}=await promisify(execFile)(process.env.LENS_QA_VERIFY!,['--verify-import'],{timeout:105_000})
         expect(stdout).toContain('PASS')
@@ -80,7 +87,7 @@ test('Chrome action → isolated selection → native messaging transfers only t
           .map(([x,y])=>Array.from(g.getImageData(x,y,1,1).data))
       },data.image)
       expect(corners).toEqual(Array(4).fill([143,238,221,255]))
-    }finally{await context.close()}
+    }finally{console.log('Closing Chrome');await context.close()}
   }finally{
     web.close()
     await rm(root,{recursive:true,force:true})
