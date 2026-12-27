@@ -1,0 +1,72 @@
+import {expect,test,Page} from '@playwright/test'
+import type {picker} from '../src/picker'
+import type {Anchor,Result} from '../src/anchor'
+declare global { interface Window { LensPick:typeof picker } }
+async function start(page:Page,content:string){
+  await page.setContent('<style>body{margin:110px 50px;font:24px sans-serif}table td,th{padding:16px}</style>'+content)
+  await page.addScriptTag({path:'dist/picker.js'})
+  await page.evaluate(()=>window.LensPick.begin())
+}
+async function finish(page:Page){
+  await page.keyboard.press('Enter')
+  const r=await page.waitForFunction(()=>window.LensPick.take())
+  return await r.jsonValue() as Extract<Result,{anchor:Anchor}>
+}
+async function resolve(page:Page,a:Anchor){
+  return await page.evaluate(a=>window.LensPick.resolve(a),a)
+}
+test('changes in the right labeled card survive reorder; missing labels are not reassigned',async({page})=>{
+  const one='<article><h2>Train</h2><span>20</span></article>'
+  const two='<article><h2>Car</h2><span>30</span></article>'
+  await start(page,one+two)
+  await page.locator('span').first().click()
+  const {anchor,reading}=await finish(page)
+  expect(reading.text).toBe('20')
+  await page.evaluate(()=>{document.body.innerHTML='<div>ad</div><article><h2>Car</h2><span>20</span></article><article><h2>Train</h2><span>12</span></article>'})
+  expect(await resolve(page,anchor)).toMatchObject({reading:{text:'12'}})
+  await page.evaluate(()=>document.querySelectorAll('article')[1].remove())
+  expect(await resolve(page,anchor)).toEqual({error:'missing'})
+})
+test('match both the row key and heading even if the order changes',async({page})=>{
+  await start(page,'<table><tr><th>업체</th><th>가격</th></tr><tr><td>A</td><td>15</td></tr><tr><td>B</td><td>25</td></tr></table>')
+  await page.getByText('15').click()
+  const data=await finish(page)
+  expect(data.anchor).toMatchObject({column:'가격',rowKey:'A'})
+  await page.evaluate(()=>document.querySelector('table')!.innerHTML='<tr><th>업체</th><th>재고</th><th>가격</th></tr><tr><td>B</td><td>12</td><td>23</td></tr><tr><td>A</td><td>2</td><td>19</td></tr>')
+  expect(await resolve(page,data.anchor)).toMatchObject({reading:{text:'19'}})
+})
+test('ambiguous replacement is rejected even at the old position',async({page})=>{
+  await start(page,'<section><h2>Tennis</h2><b>Full</b></section>')
+  await page.locator('b').click()
+  const data=await finish(page)
+  await page.evaluate(()=>{const section=document.querySelector('section')!;section.after(section.cloneNode(true))})
+  expect(await resolve(page,data.anchor)).toEqual({error:'missing'})
+})
+test('select a table without a header in the data rows and move up/down',async({page})=>{
+  await start(page,'<table id="hours"><thead><tr><th>시간</th><th>공석</th></tr></thead><tbody><tr><td>08:00</td><td>7</td></tr></tbody></table>')
+  await page.getByText('08:00').click()
+  for(const k of ['=','-','=','=', '='])await page.keyboard.press(k)
+  const {reading}=await finish(page)
+  expect(reading).toMatchObject({headers:['시간','공석'],rows:[['08:00','7']],kind:'list'})
+})
+test('drag inside a chart and nudge, recalculate after resize',async({page})=>{
+  await start(page,'<canvas id="chart" width="500" height="200"></canvas>')
+  await page.mouse.move(100,140);await page.mouse.down()
+  await page.mouse.move(200,190);await page.mouse.up()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Shift+ArrowDown')
+  const {reading,anchor}=await finish(page)
+  expect(reading).toMatchObject({text:'',kind:'area',clip:{x:101,y:140,width:100,height:51}})
+  await page.evaluate(()=>document.querySelector('canvas')!.style.width='250px')
+  expect(await resolve(page,anchor)).toMatchObject({reading:{clip:{width:50}}})
+})
+test('picking does not trigger clicks or submit forms; cancel never returns content',async({page})=>{
+  await start(page,'<form><input type=password value="not-for-lens"><button onclick="window.name=\'clicked\'">action</button></form>')
+  await page.getByText('action').click()
+  await page.keyboard.press('=')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(120)
+  expect(await page.evaluate(()=>[window.LensPick.take(),window.name])).toEqual([null,''])
+  await page.keyboard.press('Escape')
+  expect(await (await page.waitForFunction(()=>window.LensPick.take())).jsonValue()).toEqual({error:'cancelled'})
+})
