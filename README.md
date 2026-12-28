@@ -8,7 +8,7 @@
 
 ![체험 페이지의 숫자, 예약 표, 상태, 그래프를 배치한 Windows 관리 화면](docs/site/assets/board.png)
 
-**[Windows 11 x64용 lens v0.3.0 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.3.0)
+**[Windows 11 x64용 lens v0.3.1 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.3.1)
 
 설치 파일은 코드 서명이 없습니다. 설치 전에 체크섬을 확인하세요. 브라우저 확장은 선택 사항이며 Chrome과 Microsoft Edge를 지원합니다.
 
