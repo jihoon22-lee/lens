@@ -119,7 +119,7 @@ internal sealed class ToastNotifier : IDisposable
             try
             {
                 var iid = IidToastActivatedEventArgs;
-                if (Marshal.QueryInterface(args, ref iid, out typed) != 0 || typed == 0)
+                if (Marshal.QueryInterface(args, in iid, out typed) != 0 || typed == 0)
                     return 0;
                 var eventArgs = (IToastActivatedEventArgs)Marshal.GetObjectForIUnknown(typed);
                 if (eventArgs.GetArguments(out hstr) == 0 && hstr != 0)
@@ -232,7 +232,7 @@ internal sealed class ToastNotifier : IDisposable
             if (manager.GetTemplateContent(0, out docPtr) != 0 || docPtr == 0)
                 return false;
             var iidIo = IidXmlDocumentIO;
-            if (Marshal.QueryInterface(docPtr, ref iidIo, out docIoPtr) != 0 || docIoPtr == 0)
+            if (Marshal.QueryInterface(docPtr, in iidIo, out docIoPtr) != 0 || docIoPtr == 0)
                 return false;
             var xmlIo = (IXmlDocumentIO)Marshal.GetObjectForIUnknown(docIoPtr);
             hXml = CreateHString(BuildXml(widget, summary));
