@@ -262,7 +262,7 @@ internal sealed class Shell : IDisposable
         Add("위젯 삭제…", () =>
         {
             Manage();
-            if (Ask(manager, "‘" + w.Name + "’ 위젯을 휴지통으로 옮길까요? 갱신이 중단되고 기록과 배치는 보존됩니다."))
+            if (Ask(manager, "‘" + w.Name + "’ 위젯을 휴지통으로 옮길까요? 갱신이 중단되고 기록과 배치는 보존됩니다.", danger: true, confirmLabel: "휴지통으로 이동"))
             {
                 Space.Delete(w.Id);
                 manager.ShowUndo(w);

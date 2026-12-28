@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using Win = Lens.Desktop.Platform.Windows;
 using static Lens.Desktop.Views.Ui;
 
@@ -42,9 +44,10 @@ internal sealed class WidgetWindow : Window
         MinWidth = 155;
         MinHeight = 84;
 
-        body = Box(null, "Card", 0, 9, null);
+        body = Box(null, "Card", 0, 10, null);
         note = Txt("", 11, "Warning", true);
-        var warning = Box(note, "WarnFill", 4, 5, null).Marg(8, 0, 8, 7);
+        var warning = Box(Row(StatusDot("Warning", 6).Marg(right: 6), note), "WarnFill", 0, 7, null).Marg(8, 0, 8, 8);
+        warning.Padding = new Thickness(8, 4, 8, 4);
         warning.Name = "Banner";
         warning.VerticalAlignment = VerticalAlignment.Bottom;
         warning.HorizontalAlignment = HorizontalAlignment.Left;
@@ -59,9 +62,11 @@ internal sealed class WidgetWindow : Window
             button.MinHeight = 29;
             button.Padding = new Thickness(6, 4, 6, 4);
         }
-        tools = Box(strip, "Card", 1, 8).Marg(3, 4, 4);
+        tools = Box(strip, "SurfaceElevated", 2, 9).Marg(4, 5, 5, 0);
+        tools.Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = 0.16, Color = Colors.Black };
         tools.HorizontalAlignment = HorizontalAlignment.Right;
         tools.VerticalAlignment = VerticalAlignment.Top;
+        tools.Opacity = 0;
         tools.Visibility = Visibility.Hidden;
         grip = new Thumb
         {
@@ -82,22 +87,36 @@ internal sealed class WidgetWindow : Window
             Height = Math.Clamp(ActualHeight + e.VerticalChange, MinHeight, Math.Max(MinHeight, SystemParameters.VirtualScreenHeight));
         };
         grip.DragCompleted += (_, _) => { sizing = false; Persist(); };
-        var corner = Glyph("\uE784", 12, "Soft").Marg(0, 0, 4, 4);
+        var corner = Glyph("\uE784", 12, "Soft").Marg(0, 0, 5, 5);
         corner.IsHitTestVisible = false;
         corner.VerticalAlignment = VerticalAlignment.Bottom;
         corner.HorizontalAlignment = HorizontalAlignment.Right;
+        corner.Opacity = 0;
         corner.Visibility = Visibility.Hidden;
         layers = Layers(body, warning, tools, corner, grip);
-        var outer = Box(layers, "Card", 2, 11);
+        var outer = Box(layers, "Card", 2, 12);
         outer.ClipToBounds = true;
         Content = outer;
+        static void Fade(UIElement element, bool show)
+        {
+            if (show)
+                element.Visibility = Visibility.Visible;
+            var anim = new DoubleAnimation(show ? 1 : 0, TimeSpan.FromMilliseconds(140));
+            if (!show)
+                anim.Completed += (_, _) => { if (element.Opacity < 0.05) element.Visibility = Visibility.Hidden; };
+            element.BeginAnimation(OpacityProperty, anim);
+        }
         MouseEnter += (_, _) =>
         {
-            tools.Visibility = Visibility.Visible;
+            Fade(tools, true);
             if (grip.IsEnabled)
-                corner.Visibility = Visibility.Visible;
+                Fade(corner, true);
         };
-        MouseLeave += (_, _) => tools.Visibility = corner.Visibility = Visibility.Hidden;
+        MouseLeave += (_, _) =>
+        {
+            Fade(tools, false);
+            Fade(corner, false);
+        };
         MouseRightButtonUp += (_, e) => { OpenMenu(this); e.Handled = true; };
         MouseLeftButtonDown += (_, e) =>
         {

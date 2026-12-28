@@ -10,21 +10,29 @@ internal static class Ui
 {
     static readonly Dictionary<string, (string light, string dark)> Colors = new()
     {
-        ["Page"] = ("#F4F6F9", "#111820"),
-        ["Card"] = ("#FFFFFF", "#1A232D"),
-        ["Ink"] = ("#18293A", "#F0F5FA"),
-        ["Soft"] = ("#506278", "#B0BED0"),
-        ["Muted"] = ("#607083", "#9DADBD"),
-        ["Stroke"] = ("#DFE5EB", "#34404D"),
-        ["Mint"] = ("#E2F5EF", "#183E3B"),
+        ["Page"] = ("#F4F6F9", "#10171E"),
+        ["Card"] = ("#FFFFFF", "#18222C"),
+        ["SurfaceSubtle"] = ("#ECEFF4", "#141D26"),
+        ["SurfaceElevated"] = ("#FFFFFF", "#1F2B37"),
+        ["CardHover"] = ("#FAFCFF", "#1D2935"),
+        ["ImageMatte"] = ("#FFFFFF", "#E6ECF2"),
+        ["Ink"] = ("#162636", "#F0F5FA"),
+        ["Soft"] = ("#4D6075", "#B0C0D2"),
+        ["Muted"] = ("#617286", "#96A8BA"),
+        ["Stroke"] = ("#DDE4EC", "#2E3B49"),
+        ["Mint"] = ("#E2F5EF", "#173D3A"),
         ["Accent"] = ("#006E60", "#71E0C3"),
-        ["PrimaryFill"] = ("#037769", "#057B68"),
-        ["Hover"] = ("#10055854", "#14FFFFFF"),
+        ["PrimaryFill"] = ("#037769", "#05826F"),
+        ["Success"] = ("#0F7B5A", "#68E3B9"),
+        ["SuccessFill"] = ("#E2F6EE", "#143A32"),
+        ["Hover"] = ("#10055854", "#16FFFFFF"),
         ["Focus"] = ("#139888", "#4CE2C8"),
         ["Warning"] = ("#A34E12", "#FFBF7A"),
-        ["WarnFill"] = ("#FFF1DE", "#452E21"),
+        ["WarnFill"] = ("#FFF1DE", "#432C1E"),
         ["Bad"] = ("#BC3945", "#FF9A9A"),
-        ["Line"] = ("#E8ECF1", "#2A3540")
+        ["DangerFill"] = ("#BC3945", "#C9444F"),
+        ["DangerSoft"] = ("#FDECEC", "#3D1F24"),
+        ["Line"] = ("#E7ECF2", "#283441")
     };
     public static void Initialize()
     {
@@ -60,6 +68,7 @@ internal static class Ui
         w.Width = Math.Min(width, Math.Max(360, work.Width - 24));
         w.Height = Math.Min(height, Math.Max(300, work.Height - 24));
         w.Icon = Icon();
+        w.SourceInitialized += (_, _) => Platform.Windows.TitleBar(w);
     }
     public static BitmapImage Icon() => new(new Uri("pack://application:,,,/Lens;component/mark.png"));
     public static TextBlock Txt(string s, double size = 13, string color = "Ink", bool strong = false, bool wrap = false)
@@ -77,10 +86,22 @@ internal static class Ui
     }
     public static TextBlock Glyph(string icon, double size = 16, string? color = null)
     {
-        var t = new TextBlock { Text = icon, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = size };
+        var t = new TextBlock { Text = icon, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = size };
         if (color != null)
             t.SetResourceReference(TextBlock.ForegroundProperty, color);
         return t;
+    }
+    public static Border StatusDot(string color = "Accent", double size = 7)
+    {
+        var dot = new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size / 2),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        dot.SetResourceReference(Border.BackgroundProperty, color);
+        return dot;
     }
     public static T Marg<T>(this T e, double left = 0, double top = 0, double right = 0, double bottom = 0) where T : FrameworkElement
     {
@@ -145,9 +166,12 @@ internal static class Ui
             b.SetResourceReference(Border.BorderBrushProperty, border);
         return b;
     }
-    public static Border Badge(string s, bool warn = false)
+    public static Border Badge(string s, bool warn = false, bool dot = false)
     {
-        var b = Box(Txt(s, 11, warn ? "Warning" : "Accent", true), warn ? "WarnFill" : "Mint", 0, 7, null);
+        UIElement content = dot
+            ? Row(StatusDot(warn ? "Warning" : "Accent", 6).Marg(right: 6), Txt(s, 11, warn ? "Warning" : "Accent", true))
+            : Txt(s, 11, warn ? "Warning" : "Accent", true);
+        var b = Box(content, warn ? "WarnFill" : "Mint", 0, 7, null);
         b.Padding = new Thickness(8, 4, 8, 4);
         b.VerticalAlignment = VerticalAlignment.Center;
         b.HorizontalAlignment = HorizontalAlignment.Left;
@@ -180,6 +204,19 @@ internal static class Ui
         return box;
     }
     public static CheckBox Toggle(string label, bool value) => new() { Content = label, IsChecked = value };
+    public static CheckBox Switch(string label, bool value)
+    {
+        var box = new CheckBox { Content = label, IsChecked = value };
+        box.SetResourceReference(FrameworkElement.StyleProperty, "ToggleSwitch");
+        return box;
+    }
+    public static Border Section(string title, params UIElement[] content)
+    {
+        var body = Col(Txt(title, 14, "Ink", true).Marg(bottom: 12));
+        foreach (var item in content)
+            body.Children.Add(item);
+        return Box(body, "Card", 16, 12);
+    }
     public static StackPanel Field(string label, UIElement control) => Col(Txt(label, 12, "Soft", true).Marg(bottom: 6), control).Marg(bottom: 12);
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], BitmapSource> decoded = new();
     public static FrameworkElement Png(byte[]? bytes, Stretch stretch = Stretch.Uniform)
@@ -194,15 +231,10 @@ internal static class Ui
         }
         catch (Exception) { return Txt("이미지를 표시할 수 없습니다.", 12, "Warning"); }
     }
-    public static void Warn(Window? owner, string message)
-    {
-        if (owner?.IsVisible == true)
-            MessageBox.Show(owner, message, "lens", MessageBoxButton.OK, MessageBoxImage.Warning);
-        else
-            MessageBox.Show(message, "lens", MessageBoxButton.OK, MessageBoxImage.Warning);
-    }
-    public static bool Ask(Window owner, string message, string title = "lens") =>
-        MessageBox.Show(owner, message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    public static void Warn(Window? owner, string message) => LensDialog.Alert(owner, message, warn: true);
+    public static void Info(Window? owner, string message) => LensDialog.Alert(owner, message, warn: false);
+    public static bool Ask(Window owner, string message, string title = "lens", bool danger = false, string confirmLabel = "확인") =>
+        LensDialog.Confirm(owner, message, title, danger, confirmLabel);
     public static string TypeName(string kind) => kind switch { "value" => "수치 · 상태", "list" => "표 · 목록", _ => "원본 영역" };
     public static string Host(string url) => url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal) ? "체험 페이지" : new Uri(url).IdnHost;
     public static bool TryUrl(string text, out string url)
