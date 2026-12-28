@@ -84,7 +84,7 @@ test('Chrome action → isolated selection → native messaging transfers only t
       console.log('Waiting for extension service worker')
       const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
       await expect.poll(() => worker.evaluate(() => chrome.action.onClicked.hasListeners())).toBe(true)
-      const tab = context.pages()[0]
+      const tab = context.pages()[0]!
       await tab.goto('http://127.0.0.1:' + port)
       const browser = await context.browser()!.newBrowserCDPSession()
       const { targetInfos } = await browser.send('Target.getTargets', { filter: [{ type: 'tab' }] })
@@ -153,12 +153,13 @@ test('Chrome action → isolated selection → native messaging transfers only t
         const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob())
         const g = new OffscreenCanvas(image.width, image.height).getContext('2d')!
         g.drawImage(image, 0, 0)
-        return [
+        const pts: readonly (readonly [number, number])[] = [
           [3, 3],
           [image.width - 4, 3],
           [3, image.height - 4],
           [image.width - 4, image.height - 4],
-        ].map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data))
+        ]
+        return pts.map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data))
       }, data.image)
       expect(corners).toEqual(Array(4).fill([143, 238, 221, 255]))
       await context.newPage()

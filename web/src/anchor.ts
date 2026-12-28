@@ -450,11 +450,11 @@ export function locate(a: Anchor, status?: Lookup): Element | null {
 
 export function regionRect(el: Element, a: Anchor): Rect {
   const r = el.getBoundingClientRect()
-  if (a.offset) {
-    const [x, y, width, height] = a.offset
+  if (a.offset && a.offset.length >= 4) {
+    const [x = 0, y = 0, width = 0, height = 0] = a.offset
     return { x: r.left + x, y: r.top + y, width, height }
   }
-  const [left, top, width, height] = a.region || [0, 0, 1, 1]
+  const [left = 0, top = 0, width = 1, height = 1] = a.region || [0, 0, 1, 1]
   return {
     x: r.x + left * r.width,
     y: r.y + top * r.height,
@@ -526,7 +526,14 @@ export function read(el: Element, a: Anchor): Result {
     // If a spanning crop has reflowed, a pixel displacement is no longer evidence
     // that the neighboring elements occupy the same area.
     const box = el.getBoundingClientRect()
-    if (Math.abs(a.offset[4] - box.width) > 2 || Math.abs(a.offset[5] - box.height) > 2)
+    const baseW = a.offset[4]
+    const baseH = a.offset[5]
+    if (
+      baseW === undefined ||
+      baseH === undefined ||
+      Math.abs(baseW - box.width) > 2 ||
+      Math.abs(baseH - box.height) > 2
+    )
       return { error: 'missing' }
   }
   const r = regionRect(el, a)
@@ -545,13 +552,14 @@ export function read(el: Element, a: Anchor): Result {
     })
   )
     return { error: 'private' }
-  for (const [u, v] of [
+  const probes: readonly (readonly [number, number])[] = [
     [0.5, 0.5],
     [0.1, 0.1],
     [0.9, 0.1],
     [0.1, 0.9],
     [0.9, 0.9],
-  ]) {
+  ]
+  for (const [u, v] of probes) {
     // A fractional glyph boundary can hit a neighboring inline box.
     const x = r.x + (r.width < 30 ? r.width / 2 : r.width * u),
       y = r.y + (r.height < 30 ? r.height / 2 : r.height * v)

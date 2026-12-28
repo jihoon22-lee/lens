@@ -172,7 +172,7 @@ export function begin(done?: Close) {
     anchor.autoEligible = locate(anchor) === el
     const data = read(el, anchor)
     if ('error' in data) {
-      label.textContent = msg[data.error]
+      label.textContent = msg[data.error] ?? msg.missing ?? ''
       return
     }
     const url = location.href
