@@ -11,7 +11,7 @@ internal sealed class EditorWindow : Window
     readonly Snapshot? snapshot;
     readonly bool reset;
     readonly TextBox name, group, minutes, limit, term, consecutive, cooldown;
-    readonly ComboBox mode, rule;
+    readonly ComboBox mode, rule, sensitivity;
     readonly CheckBox manual, top;
     readonly Border preview;
     readonly List<(int index, CheckBox box)> columns = [];
@@ -43,20 +43,34 @@ internal sealed class EditorWindow : Window
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Switch("항상 위에 고정", draft.Layout.Top);
         alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
-            [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.Appears, AlertType.Disappears] :
-            [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Appears, AlertType.Disappears];
+            [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.RowRemoved, AlertType.Appears, AlertType.Disappears] :
+            [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
+                AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Appears, AlertType.Disappears];
         rule = Choice("변경 알림", alerts.Select(a => a switch
         {
             AlertType.Change => isArea ? "화면이 달라지면" : "내용이 바뀌면",
             AlertType.NewRow => "새 행이 보이면",
+            AlertType.RowRemoved => "행이 사라지면",
             AlertType.Appears => "문구가 나타나면",
             AlertType.Disappears => "문구가 사라지면",
             AlertType.AtMost => "숫자가 기준 이하로",
             AlertType.AtLeast => "숫자가 기준 이상으로",
+            AlertType.Increase => "숫자가 올라가면",
+            AlertType.Decrease => "숫자가 내려가면",
+            AlertType.DeltaAtLeast => "변화량이 기준 이상이면",
+            AlertType.PercentChange => "변화율(%)이 기준 이상이면",
             _ => "알림 끄기"
-        }).ToArray(), Array.IndexOf(alerts, draft.Rule.Mode));
+        }).ToArray(), Math.Max(0, Array.IndexOf(alerts, draft.Rule.Mode)));
         term = new TextBox { Text = draft.Rule.Term, MaxLength = 128 }.Named("알림 값");
-        var criteria = Field("기준 숫자 또는 문구", term);
+        var criteriaLabel = Txt("기준 숫자 또는 문구", 12, "Soft", true).Marg(bottom: 6);
+        var criteria = Col(criteriaLabel, term).Marg(bottom: 12);
+        sensitivity = Choice("시각 변화 민감도", ["보통 (권장)", "민감 (작은 변화 감지)", "둔감 (큰 변화만 감지)"], draft.Rule.Sensitivity switch
+        {
+            VisualSensitivity.High => 1,
+            VisualSensitivity.Low => 2,
+            _ => 0
+        });
+        var sensitivityField = Field("시각 변화 민감도", sensitivity);
         consecutive = new TextBox { Text = draft.Rule.Consecutive.ToString(), MaxLength = 2 }.Named("연속 확인 횟수");
         cooldown = new TextBox { Text = draft.Rule.CooldownMinutes.ToString(), MaxLength = 4 }.Named("재알림 제한 시간");
         var advanced = new Expander
@@ -69,13 +83,39 @@ internal sealed class EditorWindow : Window
         advanced.SetResourceReference(ForegroundProperty, "Soft");
         void RuleState()
         {
-            advanced.Visibility = SelectedAlert() == AlertType.None ? Visibility.Collapsed : Visibility.Visible;
-            criteria.Visibility = SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Appears or AlertType.Disappears
+            var selected = SelectedAlert();
+            advanced.Visibility = selected == AlertType.None ? Visibility.Collapsed : Visibility.Visible;
+            criteria.Visibility = selected is AlertType.AtLeast or AlertType.AtMost or AlertType.DeltaAtLeast
+                or AlertType.PercentChange or AlertType.Appears or AlertType.Disappears
                 ? Visibility.Visible : Visibility.Collapsed;
+            criteriaLabel.Text = selected switch
+            {
+                AlertType.DeltaAtLeast => "최소 변화량 (양수)",
+                AlertType.PercentChange => "최소 변화율 (%)",
+                AlertType.AtLeast or AlertType.AtMost => "기준 숫자",
+                _ => "기준 문구"
+            };
+            sensitivityField.Visibility = isArea && selected == AlertType.Change ? Visibility.Visible : Visibility.Collapsed;
         }
         RuleState();
         rule.SelectionChanged += (_, _) => RuleState();
-        var basicSection = Section("기본 정보", Field("위젯 이름", name), Field("그룹  ·  선택", group).Marg(bottom: 0));
+        var basicItems = new List<UIElement> { Field("위젯 이름", name), Field("그룹  ·  선택", group).Marg(bottom: 0) };
+        var existingGroups = space.Widgets.Select(w => w.Group).Where(g => g.Length > 0).Distinct().OrderBy(g => g).ToArray();
+        if (existingGroups.Length > 0)
+        {
+            var chips = new WrapPanel();
+            foreach (var g in existingGroups)
+            {
+                var targetGroup = g;
+                var chip = Btn(g, () => group.Text = targetGroup, "Quiet");
+                chip.MinHeight = 26;
+                chip.Padding = new Thickness(9, 3, 9, 3);
+                chip.FontSize = 11;
+                chips.Children.Add(chip.Marg(right: 4, top: 6));
+            }
+            basicItems.Add(chips);
+        }
+        var basicSection = Section("기본 정보", basicItems.ToArray());
         var displayItems = new List<UIElement>
         {
             Line(Field("보기", mode).Marg(bottom: 0), right: Field("갱신 주기 (분)", minutes).WidthOf(128).Marg(left: 14, bottom: 0))
@@ -130,7 +170,7 @@ internal sealed class EditorWindow : Window
         if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
             displayItems.Add(manual.Marg(top: 6));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
-        var alertSection = Section("알림 조건", Field("변경 알림", rule), criteria, advanced).Marg(top: 12);
+        var alertSection = Section("알림 조건", Field("변경 알림", rule), criteria, sensitivityField, advanced).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
         manual.IsEnabled = draft.Target.CanRefresh;
         minutes.IsEnabled = manual.IsChecked != true;
@@ -224,7 +264,8 @@ internal sealed class EditorWindow : Window
                 Top = top.IsChecked == true
             },
             ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
-            Rule = SelectedAlert() == AlertType.None ? new() : new(SelectedAlert(), term.Text.Trim(), hits, hold)
+            Rule = SelectedAlert() == AlertType.None ? new() : new(SelectedAlert(), term.Text.Trim(), hits, hold,
+                sensitivity.SelectedIndex switch { 1 => VisualSensitivity.High, 2 => VisualSensitivity.Low, _ => VisualSensitivity.Normal })
         };
     }
     void Draw()
@@ -249,7 +290,8 @@ internal sealed class EditorWindow : Window
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");
             if (state.Last is { } sample && !Comparison.Compatible(w, sample.Reading))
                 throw new InvalidDataException("표의 열 제목과 첫 열의 값이 비어 있거나 중복됩니다. 고유한 제목과 행이 있는 표를 골라 주세요.");
-            if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost && state.Last != null &&
+            if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Increase or AlertType.Decrease
+                or AlertType.DeltaAtLeast or AlertType.PercentChange && state.Last != null &&
                 Comparison.Number(state.Last.Reading.Text) == null)
                 throw new InvalidDataException("숫자 하나가 표시되는 부분을 선택해 주세요.");
             space.AddOrEdit(w, snapshot, reset);

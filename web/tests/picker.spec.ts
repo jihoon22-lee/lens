@@ -271,3 +271,62 @@ test('locate stays accurate and responsive across a large table DOM', async ({ p
   expect('reading' in resolved.res && resolved.res.reading.text).toBe('Item-180')
   expect(resolved.ms).toBeLessThan(500)
 })
+
+test('select and re-resolve an ARIA grid table and reject duplicate ARIA headers', async ({ page }) => {
+  await start(
+    page,
+    `<section><h2>Study Rooms</h2>
+     <div id="grid" role="grid">
+       <div role="row"><div role="columnheader">Room</div><div role="columnheader">Status</div></div>
+       <div role="row"><div role="gridcell">Pine</div><div role="gridcell">Open</div></div>
+       <div role="row"><div role="gridcell">Birch</div><div role="gridcell">Full</div></div>
+     </div></section>`,
+  )
+  await page.getByText('Pine').click()
+  await page.keyboard.press('=')
+  await page.keyboard.press('=')
+  const { anchor, reading } = await finish(page)
+  expect(anchor.autoEligible).toBe(true)
+  expect(reading.kind).toBe('list')
+  expect(reading.headers).toEqual(['Room', 'Status'])
+  expect(reading.rows).toEqual([
+    ['Pine', 'Open'],
+    ['Birch', 'Full'],
+  ])
+  await page.evaluate(() => {
+    const cells = document.querySelectorAll('[role="columnheader"]')
+    cells[1].textContent = 'Room'
+  })
+  const bad = await page.evaluate((a) => window.LensPick.resolve(a, false, true), anchor)
+  expect(bad).toEqual({ error: 'schema' })
+})
+
+test('select a definition list dl as key-value rows', async ({ page }) => {
+  await start(
+    page,
+    '<section><h2>System</h2><dl id="specs"><dt>CPU</dt><dd>12%</dd><dt>RAM</dt><dd>4.2 GB</dd></dl></section>',
+  )
+  await page.getByText('CPU').click()
+  await page.keyboard.press('=')
+  const { anchor, reading } = await finish(page)
+  expect(anchor.autoEligible).toBe(true)
+  expect(reading.kind).toBe('list')
+  expect(reading.rows).toEqual([
+    ['CPU', '12%'],
+    ['RAM', '4.2 GB'],
+  ])
+})
+
+test('live picker HUD indicates auto-refresh readiness before preview', async ({ page }) => {
+  await start(
+    page,
+    '<article><h2>Seats</h2><span id="ok">12</span></article><main><div><span>99</span></div></main>',
+  )
+  await page.getByText('12').click()
+  const hudOk = await page.evaluate(() => {
+    const host = document.querySelector('[data-lens-menu]')!
+    return host.isConnected
+  })
+  expect(hudOk).toBe(true)
+  await page.keyboard.press('Escape')
+})

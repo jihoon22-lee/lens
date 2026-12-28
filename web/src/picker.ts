@@ -1,4 +1,15 @@
-import { Anchor, Result, Rect, eligible, describe, read, visible, locate, regionRect } from './anchor'
+import {
+  Anchor,
+  Result,
+  Rect,
+  eligible,
+  describe,
+  read,
+  visible,
+  locate,
+  regionRect,
+  inspect,
+} from './anchor'
 
 type Close = (r: Result | { error: string }) => void
 let stop: (() => void) | null = null
@@ -85,6 +96,15 @@ export function begin(done?: Close) {
   const bar = createNode('div', shadow)
   bar.className = 'bar'
   createNode('strong', bar, '◉  lens')
+  const kindPill = createNode('em', bar, '')
+  kindPill.className = 'pill'
+  kindPill.hidden = true
+  const autoPill = createNode('em', bar, '')
+  autoPill.className = 'pill'
+  autoPill.hidden = true
+  const trail = createNode('div', bar)
+  trail.className = 'trail'
+  trail.hidden = true
   const label = createNode('span', bar, '클릭해 선택 · 드래그해 자르기')
   const act = (name: string, tip: string, run: () => void) => {
     const b = createNode('button', bar, name)
@@ -165,7 +185,35 @@ export function begin(done?: Close) {
     const r = area ?? el?.getBoundingClientRect()
     outline.hidden = !r
     for (const b of [larger, smaller, save, reset]) b.hidden = !pick
-    if (r) {
+    trail.hidden = !pick || !!area
+    if (el && r) {
+      const resolved = area ? selection(el, area) : null
+      const info = resolved
+        ? { kind: 'area' as const, summary: '영역', auto: locate(resolved.anchor) === resolved.el }
+        : inspect(el, area)
+      kindPill.textContent = info.summary
+      kindPill.hidden = false
+      autoPill.textContent = info.auto ? '자동 갱신 가능' : '고유 단서 부족 · ＋ 권장'
+      autoPill.className = 'pill ' + (info.auto ? 'auto' : 'warn')
+      autoPill.hidden = false
+      if (pick && !area) {
+        trail.textContent = ''
+        const chain: Element[] = []
+        for (let p: Element | null = pick; p && p !== document.body && chain.length < 3; p = p.parentElement)
+          if (eligible(p)) chain.unshift(p)
+        for (const [idx, node] of chain.entries()) {
+          if (idx > 0) createNode('i', trail, '›')
+          const crumb = createNode('button', trail, node.localName.toLowerCase())
+          crumb.className = 'crumb' + (node === pick ? ' active' : '')
+          crumb.title = '이 요소로 이동'
+          crumb.addEventListener('click', (e) => {
+            if (!e.isTrusted) return
+            e.preventDefault()
+            e.stopPropagation()
+            if (node !== pick) select(node)
+          })
+        }
+      }
       Object.assign(outline.style, {
         left: r.x + 'px',
         top: r.y + 'px',
@@ -178,7 +226,11 @@ export function begin(done?: Close) {
         Math.round(r.height) +
         (pick ? '  ·  방향키 이동 / Shift 크기' : '  ·  클릭 또는 드래그')
       bar.classList.toggle('below', r.y < 74 && r.y + r.height < innerHeight - 80)
-    } else label.textContent = '클릭해 선택 · 드래그해 자르기'
+    } else {
+      kindPill.hidden = true
+      autoPill.hidden = true
+      label.textContent = '클릭해 선택 · 드래그해 자르기'
+    }
   }
   function watch<K extends keyof DocumentEventMap>(key: K, handler: (e: DocumentEventMap[K]) => void) {
     document.addEventListener(
@@ -283,5 +335,9 @@ const styles = [
   '.box{position:fixed;outline:2px solid #00d2b0;box-shadow:0 0 0 99999px #0716236e,0 0 0 4px #00d2b038;background:#0cfacd1f;border-radius:4px;pointer-events:none;transition:left 60ms ease-out,top 60ms ease-out,width 60ms ease-out,height 60ms ease-out}',
   '.bar{pointer-events:auto;position:fixed;left:50%;transform:translateX(-50%);top:16px;display:flex;align-items:center;gap:6px;max-width:97vw;padding:7px 10px 7px 14px;background:#101d31eb;backdrop-filter:blur(12px);color:#f7fafd;font:13px/20px "Segoe UI Variable Text",system-ui,sans-serif;border:1px solid #4d647e;border-radius:14px;box-shadow:0 8px 28px #07111e88;white-space:nowrap}',
   '.bar.below{bottom:16px;top:auto}strong{font-size:16px;color:#66ebd2;margin-right:8px;letter-spacing:-0.02em}span{margin-right:5px;overflow:hidden;text-overflow:ellipsis}',
+  '.pill{font-style:normal;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#23354f;color:#d8e6f6}',
+  '.pill.auto{background:#12443c;color:#71f0d3}.pill.warn{background:#4d3014;color:#ffcb88}',
+  '.trail{display:flex;align-items:center;gap:2px;margin:0 4px}.trail i{font-style:normal;color:#7f96b0;font-size:11px}',
+  '.crumb{padding:3px 6px;font-size:11px;background:transparent;color:#a8bed6;border-radius:5px}.crumb.active{background:#29405e;color:#fff}',
   'button{border:0;border-radius:8px;padding:7px 10px;background:#263852;color:#f5f9fc;cursor:pointer;font:600 13px "Segoe UI Variable Text",system-ui;transition:background 110ms ease}button:hover{background:#384f70}.ok{background:#42dfc1;color:#082630}.ok:hover{background:#66f2d6}',
 ].join('')

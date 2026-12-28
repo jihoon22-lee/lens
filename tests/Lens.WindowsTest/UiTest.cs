@@ -170,7 +170,20 @@ internal static class UiTest
         space.Purge(first.Id);
         if (space.Store.History(first.Id).Count != 0 || space.Trash.Any(w => w.Id == first.Id))
             throw new Exception("permanent removal failed");
-        Console.WriteLine("Group visibility, pause, undo and permanent removal OK");
+        space.RenameGroup(meeting.Group, "열람실");
+        if (space.Find(meeting.Id)?.Group != "열람실")
+            throw new Exception("group rename failed");
+        space.Mute(meeting.Id, TimeSpan.FromHours(1));
+        if (space.Last(meeting.Id).MutedUntil == null)
+            throw new Exception("widget mute failed");
+        var xml = Lens.Desktop.Platform.ToastNotifier.BuildXml(meeting with { Name = "A & <B> \"C\"" }, "1 -> 2");
+        System.Xml.Linq.XDocument.Parse(xml);
+        var parsed = Lens.Desktop.Platform.ToastNotifier.ParseAction("mute:" + meeting.Id.ToString("N"));
+        if (parsed?.Verb != Lens.Desktop.Platform.ToastVerb.MuteHour || parsed.WidgetId != meeting.Id)
+            throw new Exception("toast action parse failed");
+        if (Lens.Desktop.Platform.Windows.FormatHotkey(0x0003, 0x4C) != "Ctrl + Alt + L")
+            throw new Exception("hotkey format failed");
+        Console.WriteLine("Group visibility, pause, rename, mute, toast XML, undo and permanent removal OK");
     }
 
     internal static async Task Cleanup(string dir)

@@ -166,5 +166,46 @@ internal static class ComparisonTests
             Check(Comparison.Observe(table, hit.Observation, sample, new()).Notify);
             Check(!Comparison.Observe(table, hit.Observation, Value("", "list", [["a", "7"]]), new()).Notify);
         });
+        suite.Run("increase, decrease, delta, percent change and row removal alerts", () =>
+        {
+            Check(Observe(AlertType.Increase, "", "10", "12").Notify);
+            Check(!Observe(AlertType.Increase, "", "10", "10").Notify);
+            Check(!Observe(AlertType.Increase, "", "10", "8").Notify);
+            Check(Observe(AlertType.Decrease, "", "10", "7").Notify);
+            Check(!Observe(AlertType.Decrease, "", "10", "11").Notify);
+            Check(Observe(AlertType.DeltaAtLeast, "5", "100", "105").Notify);
+            Check(Observe(AlertType.DeltaAtLeast, "5", "100", "94").Notify);
+            Check(!Observe(AlertType.DeltaAtLeast, "5", "100", "104").Notify);
+            Check(Observe(AlertType.PercentChange, "10", "200", "220").Notify);
+            Check(Observe(AlertType.PercentChange, "10", "200", "178").Notify);
+            Check(!Observe(AlertType.PercentChange, "10", "200", "210").Notify);
+            Check(!Observe(AlertType.PercentChange, "10", "0", "10").Notify);
+            var table = w with { Rule = new(AlertType.RowRemoved, Consecutive: 2), Target = w.Target with { Kind = "list" } };
+            var baseline = new Observation { Last = Value("", "list", [["a", "5"], ["b", "3"]]) };
+            var removed = Value("", "list", [["a", "5"]]);
+            var firstHit = Comparison.Observe(table, baseline, removed, new());
+            Check(!firstHit.Notify && firstHit.Change != null);
+            Check(Comparison.Observe(table, firstHit.Observation, removed, new()).Notify);
+            Check(!Comparison.Observe(table, firstHit.Observation, Value("", "list", [["a", "5"], ["b", "3"]]), new()).Notify);
+        });
+        suite.Run("visual sensitivity presets and temporary mute suppressions", () =>
+        {
+            var baseFp = new byte[1000];
+            var subtle = (byte[])baseFp.Clone();
+            for (int i = 0; i < 4; i++)
+                subtle[i] = 14;
+            Check(Comparison.VisualChange(baseFp, subtle, VisualSensitivity.High));
+            Check(!Comparison.VisualChange(baseFp, subtle, VisualSensitivity.Normal));
+            var moderate = (byte[])baseFp.Clone();
+            for (int i = 0; i < 12; i++)
+                moderate[i] = 20;
+            Check(Comparison.VisualChange(baseFp, moderate, VisualSensitivity.Normal));
+            Check(!Comparison.VisualChange(baseFp, moderate, VisualSensitivity.Low));
+            var mutedObs = Start with { MutedUntil = Now.AddHours(1) };
+            var duringMute = Comparison.Observe(w with { Rule = new(AlertType.Change) }, mutedObs, Value("₩1,400") with { Time = Now.AddMinutes(30) }, new());
+            Check(!duringMute.Notify && duringMute.Change != null && duringMute.Observation.MutedUntil == Now.AddHours(1));
+            var afterMute = Comparison.Observe(w with { Rule = new(AlertType.Change) }, duringMute.Observation, Value("₩1,500") with { Time = Now.AddHours(2) }, new());
+            Check(afterMute.Notify && afterMute.Observation.MutedUntil == null);
+        });
     }
 }

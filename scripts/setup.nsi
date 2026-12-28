@@ -223,6 +223,7 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
   ${EndIf}
   !insertmacro Unregister
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\JihoonLee.${ID}"
   !if "${ID}" == "LensWidgets"
     ReadRegStr $1 HKCU "${STARTUP}" "LensDesktopWidgets"
     ${If} $1 == '"$INSTDIR\app\Lens.exe" --tray'

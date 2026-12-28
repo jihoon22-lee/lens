@@ -84,6 +84,8 @@ public sealed class Store : IDisposable
     static void CheckOptions(Options options)
     {
         if (options.Theme is not ("light" or "dark" or "system") || options.PausedGroups == null || options.HiddenGroups == null ||
+            options.RecentUrls == null || options.RecentUrls.Length > 12 || options.RecentUrls.Any(url => !Wire.IsWeb(url)) ||
+            options.HotkeyModifiers is 0 or > 0x000F || options.HotkeyKey is < 0x30 or > 0x5A ||
             options.HiddenGroups.Concat(options.PausedGroups).Any(group => group is not { Length: > 0 and <= 60 }))
             throw new InvalidDataException("화면과 그룹 설정을 확인하세요.");
     }

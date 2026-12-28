@@ -109,9 +109,15 @@ public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint,
 
 public enum AlertType
 {
-    None, Change, Appears, Disappears, AtMost, AtLeast, NewRow
+    None, Change, Appears, Disappears, AtMost, AtLeast, NewRow,
+    Increase, Decrease, DeltaAtLeast, PercentChange, RowRemoved
 }
-public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0);
+public enum VisualSensitivity
+{
+    Normal, High, Low
+}
+public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0,
+    VisualSensitivity Sensitivity = VisualSensitivity.Normal);
 public sealed record AlertProgress(Alert Rule, int Hits, DateTimeOffset Since, string[] NewKeys);
 public sealed record Options
 {
@@ -121,6 +127,9 @@ public sealed record Options
     public bool Quiet { get; init; }
     public TimeOnly QuietFrom { get; init; } = new(22, 0);
     public TimeOnly QuietUntil { get; init; } = new(8, 0);
+    public uint HotkeyModifiers { get; init; } = 0x0003;
+    public uint HotkeyKey { get; init; } = 0x4C;
+    public string[] RecentUrls { get; init; } = [];
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
         ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
 }
@@ -226,9 +235,10 @@ public sealed record Widget
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
-            Columns.Any(x => x < 0 || x >= 30) || Rule is null || !Enum.IsDefined(Rule.Mode) ||
+            Columns.Any(x => x < 0 || x >= 30) || Rule is null || !Enum.IsDefined(Rule.Mode) || !Enum.IsDefined(Rule.Sensitivity) ||
             Rule.Term is not { Length: <= 128 } || Rule.Consecutive is < 1 or > 10 || Rule.CooldownMinutes is < 0 or > 1440 ||
             (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
+            || (Rule.Mode is AlertType.DeltaAtLeast or AlertType.PercentChange && Comparison.Number(Rule.Term) is not > 0)
             || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
             || Layout is not
             {
@@ -265,6 +275,7 @@ public sealed record Observation
     public string[] Added { get; init; } = [];
     public AlertProgress? Pending { get; init; }
     public DateTimeOffset? LastAlert { get; init; }
+    public DateTimeOffset? MutedUntil { get; init; }
     public decimal[] Trend { get; init; } = [];
 }
 public sealed record History(Guid WidgetId, DateTimeOffset Time, string Before, string After,
