@@ -143,6 +143,53 @@ internal sealed class Workspace : IDisposable
         SettingsChanged?.Invoke();
         PlanNextTick();
     }
+    public void Mute(Guid id, TimeSpan duration)
+    {
+        if (Find(id) is not { } w)
+            return;
+        var muted = Last(id) with { MutedUntil = DateTimeOffset.UtcNow.Add(duration), Pending = null };
+        Store.Save(w, muted);
+        observations[id] = muted;
+        Changed?.Invoke(id);
+    }
+    public void RenameGroup(string oldGroup, string newGroup)
+    {
+        newGroup = newGroup.Trim();
+        if (oldGroup.Length == 0 || newGroup.Length == 0 || newGroup.Length > 60 || oldGroup == newGroup)
+            return;
+        SaveRecovery();
+        foreach (var w in widgets.Values.Where(w => w.Group == oldGroup).ToArray())
+        {
+            var updated = w with { Group = newGroup };
+            Store.Save(updated);
+            widgets[w.Id] = updated;
+            Changed?.Invoke(w.Id);
+        }
+        var paused = Options.PausedGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
+        var hidden = Options.HiddenGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
+        if (!paused.SequenceEqual(Options.PausedGroups) || !hidden.SequenceEqual(Options.HiddenGroups))
+        {
+            var next = Options with { PausedGroups = paused, HiddenGroups = hidden };
+            Store.Save(next);
+            Options = next;
+            SettingsChanged?.Invoke();
+        }
+    }
+    public void RememberUrl(string url)
+    {
+        if (!Wire.IsWeb(url) || url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
+            return;
+        var updated = new[] { url }.Concat(Options.RecentUrls.Where(u => !u.Equals(url, StringComparison.OrdinalIgnoreCase))).Take(12).ToArray();
+        if (updated.SequenceEqual(Options.RecentUrls))
+            return;
+        var next = Options with { RecentUrls = updated };
+        try
+        {
+            Store.Save(next);
+            Options = next;
+        }
+        catch (Exception) { }
+    }
     void Invalidate(Guid id)
     {
         versions[id] = versions.GetValueOrDefault(id) + 1;

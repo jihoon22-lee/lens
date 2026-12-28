@@ -52,8 +52,23 @@ internal static class Windows
     }
 
     public const int Shortcut = 0x4c45;
-    public static bool Register(nint hwnd) => RegisterHotKey(hwnd, Shortcut, 0x4003, 0x4c);
+    public static bool Register(nint hwnd, uint modifiers = 0x0003, uint key = 0x4c) =>
+        RegisterHotKey(hwnd, Shortcut, (modifiers & 0x000F) | 0x4000, key);
     public static void Unregister(nint hwnd) => UnregisterHotKey(hwnd, Shortcut);
+    public static string FormatHotkey(uint modifiers, uint key)
+    {
+        List<string> parts = [];
+        if ((modifiers & 0x0002) != 0)
+            parts.Add("Ctrl");
+        if ((modifiers & 0x0001) != 0)
+            parts.Add("Alt");
+        if ((modifiers & 0x0004) != 0)
+            parts.Add("Shift");
+        if ((modifiers & 0x0008) != 0)
+            parts.Add("Win");
+        parts.Add(((char)key).ToString());
+        return string.Join(" + ", parts);
+    }
     public static Bounds Rect(nint hwnd)
     {
         GetWindowRect(hwnd, out var r);

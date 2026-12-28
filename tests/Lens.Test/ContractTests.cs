@@ -81,5 +81,15 @@ internal static class ContractTests
             var loaded = store.Last(w.Id);
             Check(loaded.FailureKind == ErrorKind.AuthRequired && loaded.Last?.Reading.Text == First.Reading.Text);
         });
+        suite.Run("legacy options keep default hotkey and reject invalid alert thresholds", () =>
+        {
+            var legacyOpt = JsonSerializer.Deserialize<Options>("""{"theme":"dark"}""", Wire.Json)!;
+            Equal((uint)0x0003, legacyOpt.HotkeyModifiers);
+            Equal((uint)0x4C, legacyOpt.HotkeyKey);
+            Equal(0, legacyOpt.RecentUrls.Length);
+            Throws<InvalidDataException>(() => (w with { Rule = new(AlertType.DeltaAtLeast, "0") }).Check());
+            Throws<InvalidDataException>(() => (w with { Rule = new(AlertType.PercentChange, "-5") }).Check());
+            (w with { Rule = new(AlertType.PercentChange, "2.5") }).Check();
+        });
     }
 }

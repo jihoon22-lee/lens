@@ -61,7 +61,7 @@ public static partial class Comparison
         var indexes = Columns(w, r).Select(i => ColumnIndex(w, r, i)).ToArray();
         if (indexes.Any(i => i < 0) || r.Rows.Any(row => indexes.Any(i => i >= row.Length)))
             return false;
-        return (w.RowKeys.Length == 0 && w.Rule.Mode != AlertType.NewRow) || RowIdentityKnown(w, r);
+        return (w.RowKeys.Length == 0 && w.Rule.Mode is not (AlertType.NewRow or AlertType.RowRemoved)) || RowIdentityKnown(w, r);
     }
 
     public static string Key(string[] row) => string.Join('\u001f', row);
@@ -71,24 +71,35 @@ public static partial class Comparison
         "area" => "영역 이미지",
         _ => r.Text
     };
-    public static bool VisualChange(byte[] old, byte[] current)
+    public static bool VisualChange(byte[] old, byte[] current, VisualSensitivity sensitivity = VisualSensitivity.Normal)
     {
         if (old.Length != current.Length)
             return true;
+        var (deltaThreshold, divisor) = sensitivity switch
+        {
+            VisualSensitivity.High => (12, 500),
+            VisualSensitivity.Low => (24, 50),
+            _ => (16, 200)
+        };
         var different = 0;
         for (int i = 0; i < old.Length; i++)
-            if (Math.Abs(old[i] - current[i]) >= 16)
+            if (Math.Abs(old[i] - current[i]) >= deltaThreshold)
                 different++;
-        return different > old.Length / 200;
+        return different > old.Length / divisor;
     }
-    static bool Matches(Alert rule, string before, string after, bool added) => rule.Mode switch
+    static bool Matches(Alert rule, string before, string after, bool added, bool removed) => rule.Mode switch
     {
         AlertType.Change => true,
         AlertType.NewRow => added,
+        AlertType.RowRemoved => removed,
         AlertType.Appears => !before.Contains(rule.Term, StringComparison.OrdinalIgnoreCase) && after.Contains(rule.Term, StringComparison.OrdinalIgnoreCase),
         AlertType.Disappears => before.Contains(rule.Term, StringComparison.OrdinalIgnoreCase) && !after.Contains(rule.Term, StringComparison.OrdinalIgnoreCase),
         AlertType.AtLeast => Number(before) < Number(rule.Term) && Number(after) >= Number(rule.Term),
         AlertType.AtMost => Number(before) > Number(rule.Term) && Number(after) <= Number(rule.Term),
+        AlertType.Increase => Number(before) is decimal a && Number(after) is decimal b && b > a,
+        AlertType.Decrease => Number(before) is decimal a && Number(after) is decimal b && b < a,
+        AlertType.DeltaAtLeast => Number(before) is decimal a && Number(after) is decimal b && Number(rule.Term) is decimal t && t > 0 && Math.Abs(b - a) >= t,
+        AlertType.PercentChange => Number(before) is decimal a && Number(after) is decimal b && Number(rule.Term) is decimal t && t > 0 && a != 0 && Math.Abs((b - a) / a) * 100m >= t,
         _ => false
     };
     public static Assessment Observe(Widget w, Observation previous, Snapshot sample, Options options, bool reset = false)
@@ -97,13 +108,14 @@ public static partial class Comparison
         var newText = Describe(w, sample.Reading);
         var oldText = last != null ? Describe(w, last.Reading) : "";
         bool visual = sample.Reading.Kind == "area";
-        var changed = last != null && (visual ? VisualChange(last.Fingerprint, sample.Fingerprint) : newText != oldText);
+        var changed = last != null && (visual ? VisualChange(last.Fingerprint, sample.Fingerprint, w.Rule.Sensitivity) : newText != oldText);
         var trend = reset ? [] : previous.Trend;
         if (sample.Reading.Kind == "value" && Number(sample.Reading.Text) is decimal n)
             trend = trend.Append(n).TakeLast(40).ToArray();
         else
             trend = [];
         string[] added = changed || reset ? [] : previous.Added;
+        string[] removedKeys = [];
         if (last != null && sample.Reading.Kind == "list" &&
             RowIdentityKnown(w, sample.Reading) && RowIdentityKnown(w, last.Reading))
         {
@@ -111,7 +123,9 @@ public static partial class Comparison
             var baseline = last!.Reading;
             var existing = baseline.Rows.Select(row => RowKey(w, baseline, row)).ToHashSet();
             var newKeys = Project(w, sample.Reading).Where(row => !existing.Contains(row.Id)).Select(row => row.Id).ToArray();
-            if (newKeys.Length > 0)
+            var currentVisible = Project(w, sample.Reading).Select(row => row.Id).ToHashSet();
+            removedKeys = Project(w, baseline).Where(row => !currentVisible.Contains(row.Id)).Select(row => row.Id).ToArray();
+            if (newKeys.Length > 0 || removedKeys.Length > 0)
             {
                 // Two rows can look identical after hiding their identifying column.
                 if (!changed)
@@ -120,21 +134,25 @@ public static partial class Comparison
                     newText = DescribeWithKey(w, sample.Reading);
                     changed = true;
                 }
-                added = newKeys;
+                if (newKeys.Length > 0)
+                    added = newKeys;
             }
         }
+        var mutedUntil = reset ? null : (previous.MutedUntil is { } m && sample.Time < m ? m : (DateTimeOffset?)null);
         var now = new Observation
         {
             Last = sample,
             Attempted = sample.Time,
             Added = added,
             Trend = trend,
+            MutedUntil = mutedUntil,
             MissedFrom = previous.MissedFrom,
             MissedUntil = previous.MissedUntil
         };
         var rule = w.Rule;
         var lastAlert = reset ? null : previous.LastAlert;
         var blocked = options.IsQuiet(TimeOnly.FromDateTime(sample.Time.LocalDateTime)) ||
+            mutedUntil.HasValue ||
             lastAlert.HasValue && sample.Time - lastAlert.Value < TimeSpan.FromMinutes(rule.CooldownMinutes);
         AlertProgress? pending = null;
         if (last != null && !blocked && rule.Mode != AlertType.None)
@@ -144,10 +162,20 @@ public static partial class Comparison
                 pending = active with
                 {
                     Hits = active.Hits + 1,
-                    NewKeys = rule.Mode == AlertType.NewRow ? Project(w, sample.Reading).Select(r => r.Id).Intersect(active.NewKeys).ToArray() : []
+                    NewKeys = rule.Mode switch
+                    {
+                        AlertType.NewRow => Project(w, sample.Reading).Select(r => r.Id).Intersect(active.NewKeys).ToArray(),
+                        AlertType.RowRemoved => active.NewKeys.Except(Project(w, sample.Reading).Select(r => r.Id)).ToArray(),
+                        _ => []
+                    }
                 };
-            else if (changed && Matches(rule, oldText, newText, added.Length > 0))
-                pending = new(rule, 1, sample.Time, rule.Mode == AlertType.NewRow ? added : []);
+            else if (changed && Matches(rule, oldText, newText, added.Length > 0, removedKeys.Length > 0))
+                pending = new(rule, 1, sample.Time, rule.Mode switch
+                {
+                    AlertType.NewRow => added,
+                    AlertType.RowRemoved => removedKeys,
+                    _ => []
+                });
         }
         var notify = pending != null && pending.Hits >= rule.Consecutive;
         now = now with { Pending = notify ? null : pending, LastAlert = notify ? sample.Time : lastAlert };
@@ -162,8 +190,9 @@ public static partial class Comparison
     }
     static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, bool changed) => w.Rule.Mode switch
     {
-        AlertType.Change => !changed,
+        AlertType.Change or AlertType.Increase or AlertType.Decrease or AlertType.DeltaAtLeast or AlertType.PercentChange => !changed,
         AlertType.NewRow => Project(w, reading).Any(row => active.NewKeys.Contains(row.Id)),
+        AlertType.RowRemoved => active.NewKeys.Any(key => Project(w, reading).All(row => row.Id != key)),
         AlertType.Appears => text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
         AlertType.Disappears => !text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
         AlertType.AtLeast => Number(text) >= Number(w.Rule.Term),

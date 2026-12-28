@@ -17,6 +17,13 @@ internal static class SettingsView
             _ => 0
         });
         var startup = Switch("Windows 시작 시 트레이에서 실행", Win.Startup);
+        uint[] modValues = [0x0003, 0x0006, 0x0005, 0x0009];
+        string[] modLabels = ["Ctrl + Alt", "Ctrl + Shift", "Alt + Shift", "Win + Alt"];
+        var modIndex = Array.IndexOf(modValues, options.HotkeyModifiers);
+        var hotkeyMod = Choice("단축키 조합", modLabels, modIndex < 0 ? 0 : modIndex).WidthOf(136);
+        var keyLetters = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
+        var keyIndex = Math.Clamp((int)options.HotkeyKey - 'A', 0, 25);
+        var hotkeyKey = Choice("단축키 문자", keyLetters, keyIndex).WidthOf(74);
         var quiet = Switch("방해 금지 시간 사용", options.Quiet);
         var from = new TextBox { Text = options.QuietFrom.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("시작 시각");
         var to = new TextBox { Text = options.QuietUntil.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("종료 시각");
@@ -37,11 +44,13 @@ internal static class SettingsView
                 space.Configure(options with
                 {
                     Theme = new[] { "system", "light", "dark" }[theme.SelectedIndex],
+                    HotkeyModifiers = modValues[Math.Max(0, hotkeyMod.SelectedIndex)],
+                    HotkeyKey = (uint)('A' + Math.Max(0, hotkeyKey.SelectedIndex)),
                     Quiet = quiet.IsChecked == true,
                     QuietFrom = start,
                     QuietUntil = end
                 });
-                status.Text = "설정을 저장했습니다.";
+                status.Text = shell.ShortcutRegistered ? "설정을 저장했습니다." : "설정을 저장했지만 선택한 단축키가 다른 앱과 충돌합니다.";
             }
             catch (Exception)
             {
@@ -56,8 +65,10 @@ internal static class SettingsView
         }, "Primary", "\uE74E");
 
         var general = Col(Txt("화면과 시작", 16, "Ink", true).Marg(bottom: 13), theme, startup.Marg(top: 12),
-            Txt(shell.ShortcutRegistered ? "Ctrl + Alt + L   위젯 모아 보기 / 숨기기" : "단축키를 등록할 수 없습니다. 트레이 메뉴에서 위젯을 표시하세요.",
-                12, "Muted", wrap: true).Marg(top: 7), quiet.Marg(top: 14),
+            Txt("위젯 모아 보기 / 숨기기 단축키", 12, "Soft", true).Marg(top: 14, bottom: 6),
+            Row(hotkeyMod, Txt("+", 13, "Muted", true).Marg(8, 0, 8, 0), hotkeyKey),
+            Txt(shell.ShortcutRegistered ? $"현재 등록됨: {shell.ShortcutText}" : "단축키를 등록할 수 없습니다. 다른 조합을 선택하거나 트레이 메뉴를 이용하세요.",
+                12, shell.ShortcutRegistered ? "Muted" : "Warning", wrap: true).Marg(top: 6), quiet.Marg(top: 14),
             Row(from, Txt("부터", 13, "Soft").Marg(8, 0, 14), to, Txt("까지", 13, "Soft").Marg(8)).Marg(top: 6),
             Txt("이 시간에는 변경 기록만 남습니다. 시작과 종료가 같으면 하루 내내 알림을 끕니다.", 12, "Muted", wrap: true).Marg(top: 8),
             Line(status, right: save).Marg(top: 16));

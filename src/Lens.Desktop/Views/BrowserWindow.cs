@@ -1,3 +1,4 @@
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
@@ -10,11 +11,14 @@ internal sealed class BrowserWindow : Window
 {
     readonly Workspace space;
     readonly Widget? existing;
+    readonly Action<Guid>? onAdded;
     readonly WebView2 page = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     readonly TextBox address;
     readonly TextBlock status;
+    readonly TextBlock zoomLabel;
     readonly Button select;
+    readonly CheckBox keepOpen;
     PageTools? tools;
     CoreWebView2? web;
     bool picking, reading, closing;
@@ -22,29 +26,80 @@ internal sealed class BrowserWindow : Window
     bool highlight, reselect;
     public Guid? SavedId { get; private set; }
     public string? VisitedUrl { get; private set; }
-    public BrowserWindow(Workspace workspace, string start, Widget? original = null, bool highlight = false, bool reselect = false)
+    public bool NotifiedAdded { get; private set; }
+
+    public BrowserWindow(Workspace workspace, string start, Widget? original = null, bool highlight = false,
+        bool reselect = false, Action<Guid>? onAdded = null)
     {
         this.space = workspace;
         existing = original;
         this.highlight = highlight;
         this.reselect = reselect;
+        this.onAdded = onAdded;
         Frame(this, "웹에서 선택 · lens", Math.Min(1220, SystemParameters.WorkArea.Width - 30),
             Math.Min(860, SystemParameters.WorkArea.Height - 30));
         MinWidth = Math.Min(680, Width);
         MinHeight = Math.Min(460, Height);
+
         status = Txt("브라우저 준비 중…", 12, "Soft");
         address = new TextBox { Text = start }.Named("페이지 주소");
         address.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Navigate(); e.Handled = true; } };
-        var open = Tool("\uE72A", "이동", Navigate);
+        var open = Tool("\uE751", "이동", Navigate);
         var back = Tool("\uE72B", "뒤로", () => { if (web?.CanGoBack == true) web.GoBack(); });
+        var forward = Tool("\uE72A", "앞으로", () => { if (web?.CanGoForward == true) web.GoForward(); });
         var reload = Tool("\uE72C", "다시 열기", () => web?.Reload());
+        var recent = Tool("\uE81C", "최근 주소", () => { });
+        recent.Click += (_, _) => OpenRecentMenu(recent);
+        zoomLabel = Txt("100%", 11, "Soft", true).Marg(2, 0, 2, 0);
+        void SetZoom(double factor)
+        {
+            page.ZoomFactor = Math.Clamp(Math.Round(factor, 2), 0.5, 2.0);
+            zoomLabel.Text = $"{Math.Round(page.ZoomFactor * 100)}%";
+        }
+        var zoomOut = Tool("\uE738", "축소", () => SetZoom(page.ZoomFactor - 0.15));
+        var zoomIn = Tool("\uE710", "확대", () => SetZoom(page.ZoomFactor + 0.15));
+        zoomLabel.Cursor = Cursors.Hand;
+        zoomLabel.ToolTip = "클릭해 100%로 복원";
+        zoomLabel.MouseLeftButtonUp += (_, _) => SetZoom(1.0);
+
         select = Btn("영역 선택", () => RunAsync(this, TogglePick), "Primary", "\uE7C3");
         select.IsEnabled = false;
-        var toolsRow = Line(address.Marg(6, 0, 2), left: Row(back, reload), right: Row(open.Marg(right: 9), select));
-        Content = Line(page, top: Box(toolsRow, "Card", 10, 0, null), bottom: Box(status, "Page", 9, 0, null));
+        keepOpen = Toggle("추가 후 페이지 유지", false);
+        keepOpen.ToolTip = "한 페이지에서 숫자·표·그래프를 연속으로 추가합니다.";
+        keepOpen.Visibility = original == null ? Visibility.Visible : Visibility.Collapsed;
+
+        var toolsRow = Line(address.Marg(6, 0, 2),
+            left: Row(back, forward, reload, recent),
+            right: Row(open.Marg(right: 6), zoomOut, zoomLabel, zoomIn.Marg(right: 8), select));
+        var footer = Line(status, right: keepOpen);
+        Content = Line(page, top: Box(toolsRow, "Card", 10, 0, "Stroke"), bottom: Box(footer, "Page", 9, 0, "Stroke"));
+
         timer.Tick += (_, _) => RunAsync(this, Poll);
         Loaded += (_, _) => RunAsync(this, Initialize);
         Closed += (_, _) => { closing = true; generation++; timer.Stop(); page.Dispose(); };
+    }
+
+    void OpenRecentMenu(FrameworkElement anchor)
+    {
+        var menu = new ContextMenu();
+        var demo = new MenuItem { Header = "체험 페이지 (예제)" };
+        demo.Click += (_, _) => { address.Text = Wire.Demo; Navigate(); };
+        menu.Items.Add(demo);
+        var urls = space.Options.RecentUrls;
+        if (urls.Length > 0)
+        {
+            menu.Items.Add(new Separator());
+            foreach (var url in urls)
+            {
+                var item = new MenuItem { Header = Host(url) + "  ·  " + (url.Length > 60 ? url[..60] + "…" : url) };
+                var target = url;
+                item.Click += (_, _) => { address.Text = target; Navigate(); };
+                menu.Items.Add(item);
+            }
+        }
+        menu.PlacementTarget = anchor;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
     }
 
     async Task Initialize()
@@ -82,6 +137,7 @@ internal sealed class BrowserWindow : Window
             status.Text = "주소를 입력하고 Enter를 누르세요.";
         }
     }
+
     async Task Ready(bool success)
     {
         if (web == null || closing)
@@ -91,6 +147,7 @@ internal sealed class BrowserWindow : Window
             status.Text = "웹페이지를 열 수 없습니다. 주소와 네트워크를 확인하세요.";
             return;
         }
+        space.RememberUrl(web.Source);
         var stamp = generation;
         var helper = new PageTools(web);
         try
@@ -126,6 +183,7 @@ internal sealed class BrowserWindow : Window
         }
         status.Text = "저장한 영역을 확인하지 못했습니다. 로그인하거나 영역을 다시 선택해 주세요.";
     }
+
     void Navigate()
     {
         if (!TryUrl(address.Text, out var url))
@@ -136,6 +194,7 @@ internal sealed class BrowserWindow : Window
         address.Text = url;
         web?.Navigate(url);
     }
+
     void SelectionState(bool on)
     {
         picking = on;
@@ -145,6 +204,7 @@ internal sealed class BrowserWindow : Window
             timer.Stop();
         select.Content = on ? "선택 취소" : existing == null ? "영역 선택" : "영역 다시 선택";
     }
+
     async Task TogglePick()
     {
         if (tools == null)
@@ -161,6 +221,7 @@ internal sealed class BrowserWindow : Window
         SelectionState(true);
         status.Text = "클릭 또는 드래그  ·  + / − 범위 변경  ·  방향키 미세 조정  ·  Enter 미리보기  ·  Esc 취소";
     }
+
     async Task Poll()
     {
         if (!picking || tools == null || reading || web == null || closing)
@@ -203,9 +264,21 @@ internal sealed class BrowserWindow : Window
             }
             if (stamp != generation || closing || url != web.Source)
                 return;
-            SavedId = EditorWindow.Preview(this, space, url, data.Anchor!, sample, existing);
-            if (SavedId != null)
-                Close();
+            var created = EditorWindow.Preview(this, space, url, data.Anchor!, sample, existing);
+            if (created != null)
+            {
+                SavedId = created;
+                if (existing == null && keepOpen.IsChecked == true)
+                {
+                    NotifiedAdded = true;
+                    onAdded?.Invoke(created.Value);
+                    var addedName = space.Find(created.Value)?.Name ?? "위젯";
+                    status.Text = $"‘{addedName}’ 위젯을 추가했습니다. 이어서 다른 영역을 선택하거나 창을 닫으세요.";
+                    await TogglePick();
+                }
+                else
+                    Close();
+            }
             else
                 status.Text = "범위를 바꾸려면 영역 선택을 다시 누르세요.";
         }

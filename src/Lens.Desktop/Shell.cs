@@ -15,15 +15,18 @@ internal sealed class Shell : IDisposable
     readonly string folder;
     readonly Dictionary<Guid, WidgetWindow> windows = [];
     readonly Forms.NotifyIcon? tray;
+    readonly Platform.ToastNotifier? toast;
     readonly HwndSource? receiver;
     readonly ManagerWindow manager;
     public Workspace Space { get; }
     public int Count => windows.Count;
-    public bool ShortcutRegistered { get; }
+    public bool ShortcutRegistered { get; private set; }
+    uint boundModifiers, boundKey;
     bool hidden, peeking, editingInbox, inboxQueued, disposed;
     Guid? lastAlert;
     public bool IsHidden => hidden;
     public bool IsPeeking => peeking;
+    public string ShortcutText => Win.FormatHotkey(Space.Options.HotkeyModifiers, Space.Options.HotkeyKey);
 
     internal Shell(string directory, bool system = true)
     {
@@ -34,8 +37,12 @@ internal sealed class Shell : IDisposable
         if (system)
         {
             receiver = new HwndSource(new HwndSourceParameters("lens · hotkey") { WindowStyle = 0, ParentWindow = -3 });
-            ShortcutRegistered = Win.Register(receiver.Handle);
+            boundModifiers = Space.Options.HotkeyModifiers;
+            boundKey = Space.Options.HotkeyKey;
+            ShortcutRegistered = Win.Register(receiver.Handle, boundModifiers, boundKey);
             receiver.AddHook(Messages);
+            toast = new Platform.ToastNotifier(action => Application.Current?.Dispatcher.BeginInvoke(() => HandleToastAction(action)));
+            toast.EnsureRegistered();
             tray = new Forms.NotifyIcon
             {
                 Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
@@ -86,9 +93,9 @@ internal sealed class Shell : IDisposable
     public void Browse(string url, Widget? w = null, bool reselect = false)
     {
         Manage();
-        var browser = new BrowserWindow(Space, url, w, w != null, reselect) { Owner = manager };
+        var browser = new BrowserWindow(Space, url, w, w != null, reselect, created => Added(created)) { Owner = manager };
         browser.ShowDialog();
-        if (browser.SavedId is { } saved && w == null)
+        if (browser.SavedId is { } saved && w == null && !browser.NotifiedAdded)
             Added(saved);
         else if (w != null && !reselect)
             _ = Space.RefreshSiteAuthFailures(browser.VisitedUrl ?? w.Url);
@@ -280,11 +287,30 @@ internal sealed class Shell : IDisposable
         }
         return 0;
     }
+    void HandleToastAction(Platform.ToastAction action)
+    {
+        if (disposed)
+            return;
+        switch (action.Verb)
+        {
+            case Platform.ToastVerb.History:
+                History(action.WidgetId);
+                break;
+            case Platform.ToastVerb.Source:
+                OpenSource(action.WidgetId);
+                break;
+            case Platform.ToastVerb.MuteHour:
+                Space.Mute(action.WidgetId, TimeSpan.FromHours(1));
+                break;
+        }
+    }
     void AlertUser(Widget widget, string after)
     {
+        lastAlert = widget.Id;
+        if (toast != null && toast.Show(widget, after))
+            return;
         if (tray == null)
             return;
-        lastAlert = widget.Id;
         tray.BalloonTipTitle = "lens · " + widget.Name[..Math.Min(54, widget.Name.Length)];
         tray.BalloonTipText = widget.Target.Kind == "area" ? "관심 영역이 달라졌습니다." : after.Length == 0 ?
             "표시 내용이 바뀌었습니다." : after[..Math.Min(after.Length, 158)];
@@ -317,6 +343,14 @@ internal sealed class Shell : IDisposable
             return;
         Theme(Space.Options.Theme);
         Win.TitleBar(manager);
+        if (receiver != null && (boundModifiers != Space.Options.HotkeyModifiers || boundKey != Space.Options.HotkeyKey))
+        {
+            if (ShortcutRegistered)
+                Win.Unregister(receiver.Handle);
+            boundModifiers = Space.Options.HotkeyModifiers;
+            boundKey = Space.Options.HotkeyKey;
+            ShortcutRegistered = Win.Register(receiver.Handle, boundModifiers, boundKey);
+        }
         foreach (var win in windows.Values)
             win.Apply(true);
         manager.ScheduleRefresh();
@@ -405,6 +439,7 @@ internal sealed class Shell : IDisposable
                 Win.Unregister(receiver.Handle);
             receiver.Dispose();
         }
+        toast?.Dispose();
         if (tray != null)
         {
             tray.Visible = false;

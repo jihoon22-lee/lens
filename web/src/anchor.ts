@@ -108,52 +108,112 @@ function label(el: Element) {
   return ''
 }
 type TableMeta = {
-  heading: HTMLTableRowElement | null
+  heading: Element | null
   headers: string[]
   ambiguous: boolean
 }
-function tableMeta(table: HTMLTableElement, cache?: WeakMap<HTMLTableElement, TableMeta>): TableMeta {
+const ariaTableSel = '[role="table"],[role="grid"],[role="treegrid"]'
+const ariaRowSel = '[role="row"]'
+const ariaCellSel = '[role="cell"],[role="gridcell"],[role="rowheader"],[role="columnheader"]'
+
+function tableMeta(table: Element, cache?: WeakMap<Element, TableMeta>): TableMeta {
   const cached = cache?.get(table)
   if (cached) return cached
-  const heading =
-    table.tHead?.rows[table.tHead.rows.length - 1] ||
-    (table.rows[0]?.matches(':has(> th:not([scope=row])):not(:has(> td))') ? table.rows[0] : null)
-  const headers = heading ? Array.from(heading.cells).slice(0, 30).map(words) : []
-  const meta: TableMeta = {
-    heading,
-    headers,
-    ambiguous:
+  let heading: Element | null = null
+  let headers: string[] = []
+  let ambiguous = false
+  if (table instanceof HTMLTableElement) {
+    heading =
+      table.tHead?.rows[table.tHead.rows.length - 1] ||
+      (table.rows[0]?.matches(':has(> th:not([scope=row])):not(:has(> td))') ? table.rows[0] : null)
+    headers = heading
+      ? Array.from((heading as HTMLTableRowElement).cells)
+          .slice(0, 30)
+          .map(words)
+      : []
+    ambiguous =
       headers.length > 0 &&
       (new Set(headers).size !== headers.length ||
         headers.some((x) => !x) ||
-        !!heading?.querySelector('[colspan]:not([colspan="1"])')),
+        !!heading?.querySelector('[colspan]:not([colspan="1"])'))
+  } else {
+    const rows = Array.from(table.querySelectorAll(ariaRowSel)).filter(
+      (r) => r.closest(ariaTableSel) === table,
+    )
+    heading =
+      rows.find(
+        (r) =>
+          !!r.querySelector('[role="columnheader"]') && !r.querySelector('[role="cell"],[role="gridcell"]'),
+      ) || null
+    const cols = heading
+      ? Array.from(heading.querySelectorAll('[role="columnheader"]')).filter(
+          (c) => c.closest(ariaRowSel) === heading,
+        )
+      : []
+    headers = cols.slice(0, 30).map(words)
+    ambiguous =
+      headers.length > 0 &&
+      (new Set(headers).size !== headers.length ||
+        headers.some((x) => !x) ||
+        cols.some((c) => {
+          const span = c.getAttribute('aria-colspan')
+          return !!span && span !== '1'
+        }))
   }
+  const meta: TableMeta = { heading, headers, ambiguous }
   cache?.set(table, meta)
   return meta
 }
-function tableData(el: Element, expected?: Anchor, cache?: WeakMap<HTMLTableElement, TableMeta>) {
-  const table = el.closest('table')
+function tableData(el: Element, expected?: Anchor, cache?: WeakMap<Element, TableMeta>) {
+  const table = el.closest('table,' + ariaTableSel)
   if (!table) return { rowKey: '', keyColumn: '', column: '', headers: [] as string[], ambiguous: false }
   const { heading, headers, ambiguous } = tableMeta(table, cache)
-  const cell = el.closest('td,th') as HTMLTableCellElement | null
-  const row = el.closest('tr')
-  const key =
+  if (table instanceof HTMLTableElement) {
+    const cell = el.closest('td,th') as HTMLTableCellElement | null
+    const row = el.closest('tr')
+    const key =
+      row && row !== heading
+        ? expected?.keyColumn
+          ? row.cells[headers.indexOf(expected.keyColumn)]
+          : row.querySelector<HTMLTableCellElement>(':scope > th[scope="row"]') || row.cells[0]
+        : null
+    return {
+      rowKey: words(key),
+      keyColumn: key ? headers[key.cellIndex] || '' : '',
+      column: cell ? headers[cell.cellIndex] || '' : '',
+      headers: el.matches('table,thead,tbody,tr') ? headers : [],
+      ambiguous,
+    }
+  }
+  const cell = el.closest(ariaCellSel)
+  const row = el.closest(ariaRowSel)
+  const rowCells =
+    row && row.closest(ariaTableSel) === table
+      ? Array.from(row.querySelectorAll(ariaCellSel)).filter((c) => c.closest(ariaRowSel) === row)
+      : []
+  const keyIndex =
     row && row !== heading
       ? expected?.keyColumn
-        ? row.cells[headers.indexOf(expected.keyColumn)]
-        : row.querySelector<HTMLTableCellElement>(':scope > th[scope="row"]') || row.cells[0]
-      : null
+        ? headers.indexOf(expected.keyColumn)
+        : Math.max(
+            0,
+            rowCells.findIndex((c) => c.getAttribute('role') === 'rowheader'),
+          )
+      : -1
+  const keyCell = keyIndex >= 0 ? rowCells[keyIndex] : null
+  const cellIndex = cell ? rowCells.indexOf(cell) : -1
   return {
-    rowKey: words(key),
-    keyColumn: key ? headers[key.cellIndex] || '' : '',
-    column: cell ? headers[cell.cellIndex] || '' : '',
-    headers: el.matches('table,thead,tbody,tr') ? headers : [],
+    rowKey: words(keyCell),
+    keyColumn: keyIndex >= 0 ? headers[keyIndex] || '' : '',
+    column: cellIndex >= 0 ? headers[cellIndex] || '' : '',
+    headers: el.matches(ariaTableSel + ',' + ariaRowSel) ? headers : [],
     ambiguous,
   }
 }
 function kindOf(el: Element, region: boolean): Kind {
   if (region || el.matches('svg,canvas,img,picture')) return 'area'
-  if (el.matches('table,tbody,thead,tr,ol,ul,[role=list]')) return 'list'
+  if (el.matches('table,tbody,thead,tr,ol,ul,dl,[role=list],' + ariaTableSel + ',' + ariaRowSel))
+    return 'list'
   if (!words(el) || el.querySelector('svg,canvas')) return 'area'
   return 'value'
 }
@@ -240,7 +300,7 @@ export function locate(a: Anchor, status?: Lookup): Element | null {
   const exactKeys = priorities.filter((k) => Object.hasOwn(a.attrs, k))
   const identified = exactKeys.length > 0 || !!(a.rowKey && a.column)
   const needClass = !identified && !!a.classes?.length
-  const tables = new WeakMap<HTMLTableElement, TableMeta>()
+  const tables = new WeakMap<Element, TableMeta>()
   for (const el of all) {
     if (exactKeys.some((k) => el.getAttribute(k) !== a.attrs[k])) continue
     if (needClass && !a.classes!.some((c) => el.classList.contains(c))) continue
@@ -303,6 +363,35 @@ function list(el: Element): string[][] {
       .filter(visible)
       .slice(0, 100)
       .map((x) => [words(x)])
+  if (el.matches('dl')) {
+    const pairs: string[][] = []
+    let term = ''
+    for (const child of Array.from(el.children)) {
+      if (!visible(child)) continue
+      const tag = tags(child)
+      if (tag === 'dt') term = words(child)
+      else if (tag === 'dd' && term) {
+        pairs.push([term, words(child)])
+        if (pairs.length === 100) break
+      }
+    }
+    return pairs
+  }
+  if (el.matches(ariaTableSel + ',' + ariaRowSel)) {
+    const table = el.closest(ariaTableSel) || el
+    const rows = el.matches(ariaRowSel)
+      ? [el]
+      : Array.from(el.querySelectorAll(ariaRowSel)).filter((r) => r.closest(ariaTableSel) === table)
+    const values: string[][] = []
+    for (const row of rows) {
+      if (values.length === 100) break
+      if (!visible(row)) continue
+      const cells = Array.from(row.querySelectorAll(ariaCellSel)).filter((c) => c.closest(ariaRowSel) === row)
+      if (!cells.length || cells.every((c) => c.getAttribute('role') === 'columnheader')) continue
+      values.push(cells.slice(0, 30).map(words))
+    }
+    return values
+  }
   const rows =
     el instanceof HTMLTableRowElement
       ? [el]
@@ -314,6 +403,17 @@ function list(el: Element): string[][] {
     values.push(Array.from(row.querySelectorAll(':scope > td,:scope > th')).slice(0, 30).map(words))
   }
   return values
+}
+export function inspect(el: Element, area?: Rect) {
+  const anchor = describe(el, area)
+  const auto = locate(anchor) === el
+  let summary = anchor.kind === 'area' ? '영역' : anchor.numeric ? '수치' : '상태'
+  if (anchor.kind === 'list') {
+    const rows = list(el)
+    const cols = Math.max(anchor.headers.length, rows[0]?.length || 0)
+    summary = cols > 1 ? `표 · ${rows.length}×${cols}` : `목록 · ${rows.length}행`
+  }
+  return { kind: anchor.kind, summary, auto }
 }
 export function read(el: Element, a: Anchor): Result {
   if (!eligible(el)) return { error: 'missing' }

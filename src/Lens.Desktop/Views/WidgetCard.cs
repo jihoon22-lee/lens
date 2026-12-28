@@ -95,4 +95,48 @@ internal static class WidgetCard
         };
         return card;
     }
+
+    public static FrameworkElement BuildRow(Shell shell, Widget w)
+    {
+        var space = shell.Space;
+        var id = w.Id;
+        var state = space.Last(id);
+        var warn = state.Error != "" || space.Paused(w);
+        var current = state.Last == null ? "—" : w.Target.Kind == "area" ? "영역 이미지" :
+            Comparison.Describe(w, state.Last.Reading).Replace('\n', ' ');
+        var more = Tool("\uE712", "더 보기", () => { });
+        more.Click += (_, _) =>
+        {
+            var menu = shell.Actions(w);
+            menu.PlacementTarget = more;
+            menu.Placement = PlacementMode.Bottom;
+            menu.IsOpen = true;
+        };
+        var left = Col(
+            Row(StatusDot(warn ? "Warning" : "Accent", 7).Marg(right: 8), Txt(w.Name, 14, "Ink", true)),
+            Txt(Host(w.Url) + (w.Group == "" ? "" : "  ·  " + w.Group) + "  ·  " + TypeName(w.Target.Kind), 11, "Muted").Marg(left: 15, top: 2));
+        var valueText = Txt(current, 13, "Soft", true).WidthOf(200).Marg(right: 12);
+        valueText.ToolTip = current;
+        var actions = Row(
+            valueText,
+            Badge(space.Status(w), warn).Marg(right: 8),
+            Tool("\uE72C", "갱신", () => shell.Refresh(id)),
+            Tool("\uE713", "위젯 설정", () => shell.Edit(id)),
+            more);
+        var row = Box(Line(left, right: actions), "Card", 12, 10).Marg(0, 0, 10, 8);
+        row.Cursor = Cursors.Hand;
+        row.ToolTip = space.Summary(w);
+        row.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is not Button) shell.Edit(id); };
+        row.MouseEnter += (_, _) =>
+        {
+            row.SetResourceReference(Border.BackgroundProperty, "CardHover");
+            row.SetResourceReference(Border.BorderBrushProperty, "Muted");
+        };
+        row.MouseLeave += (_, _) =>
+        {
+            row.SetResourceReference(Border.BackgroundProperty, "Card");
+            row.SetResourceReference(Border.BorderBrushProperty, "Stroke");
+        };
+        return row;
+    }
 }

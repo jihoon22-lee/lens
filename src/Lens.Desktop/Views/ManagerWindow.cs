@@ -18,6 +18,9 @@ internal sealed class ManagerWindow : Window
     readonly HistoryView historyView = new();
     string section = "all";
     string query = "";
+    string kindFilter = "all";
+    int sortMode;
+    bool listView;
     long historyRevision;
     bool exiting;
     readonly TextBox search = new() { MinHeight = 34, BorderThickness = new Thickness(0), Background = Brushes.Transparent };
@@ -127,7 +130,7 @@ internal sealed class ManagerWindow : Window
     public void ConfirmAdded(Widget w)
     {
         Navigate("all");
-        string message = shell.ShortcutRegistered ? "Ctrl + Alt + L로 위젯을 모아 볼 수 있습니다." : "위젯을 모아 보거나 창을 숨기고 배치해 보세요.";
+        string message = shell.ShortcutRegistered ? shell.ShortcutText + "로 위젯을 모아 볼 수 있습니다." : "위젯을 모아 보거나 창을 숨기고 배치해 보세요.";
         var label = Col(Txt(w.Name + " 위젯을 바탕화면에 추가했습니다.", 13, "Accent", true),
             Txt(message, 12, "Soft", wrap: true).Marg(top: 3));
         confirmation.Child = Box(Line(label, right: Row(Btn("위젯 보기", () =>
@@ -255,13 +258,36 @@ internal sealed class ManagerWindow : Window
             Tool("\uE72C", "모두 갱신", () => _ = Space.RefreshVisible()).Marg(right: 6), add)).Marg(bottom: 18);
         peek = Btn("위젯 모아 보기 / 숨기기", shell.ToggleWidgets, "Quiet");
         peek.Content = PeekLabel();
-        peek.ToolTip = shell.ShortcutRegistered ? "Ctrl + Alt + L" : "다른 앱에서 단축키를 사용하고 있습니다.";
-        var line = Line(searchBar, right: peek.Marg(left: 12));
+        peek.ToolTip = shell.ShortcutRegistered ? shell.ShortcutText : "다른 앱에서 단축키를 사용하고 있습니다.";
+        var sort = Choice("정렬", ["최신 추가순", "이름순", "최근 확인순", "다음 갱신순", "오류 우선"], sortMode).WidthOf(132);
+        sort.SelectionChanged += (_, _) => { sortMode = Math.Max(0, sort.SelectedIndex); RefreshCards(resetOrder: true); };
+        var toggleView = Tool(listView ? "\uF0E2" : "\uE8FD", listView ? "카드 보기" : "리스트 보기", () =>
+        {
+            listView = !listView;
+            Redraw(true);
+        });
+        var line = Line(searchBar, right: Row(sort.Marg(left: 10), toggleView.Marg(left: 4), peek.Marg(left: 8)));
+        var chips = new WrapPanel();
+        foreach (var (key, label) in new[] { ("all", "전체"), ("value", "수치 · 상태"), ("list", "표 · 목록"), ("area", "원본 영역"), ("direct", "직접 갱신") })
+        {
+            var selected = kindFilter == key;
+            var filterKey = key;
+            var chip = Btn(label, () => { kindFilter = filterKey; Redraw(true); }, "Quiet");
+            chip.MinHeight = 28;
+            chip.Padding = new Thickness(10, 4, 10, 4);
+            chip.FontSize = 12;
+            if (selected)
+            {
+                chip.SetResourceReference(Button.BackgroundProperty, "Mint");
+                chip.SetResourceReference(Control.ForegroundProperty, "Accent");
+            }
+            chips.Children.Add(chip.Marg(right: 4, top: 8));
+        }
         cards = new WrapPanel();
         cards.SizeChanged += (_, e) => { if (e.WidthChanged) SizeCards(); };
         var scroller = Scroll(cards);
         scroller.Padding = new Thickness(0, 0, 2, 0);
-        var header = Col(head, line);
+        var header = Col(head, line, chips);
         if (section.StartsWith("g:"))
         {
             var group = section[2..];
@@ -276,9 +302,18 @@ internal sealed class ManagerWindow : Window
             var refresh = Btn("그룹 갱신", () => _ = Space.RefreshGroup(group), "Quiet");
             refresh.IsEnabled = !Space.Options.PausedGroups.Contains(group);
             actions.Children.Add(refresh);
+            actions.Children.Add(Btn("그룹 이름 변경", () =>
+            {
+                var renamed = LensDialog.Prompt(this, "그룹 이름 변경", "새 그룹 이름을 입력하세요.", group, confirmLabel: "변경");
+                if (string.IsNullOrWhiteSpace(renamed) || renamed.Trim() == group)
+                    return;
+                Space.RenameGroup(group, renamed);
+                section = "g:" + renamed.Trim();
+                Redraw(true);
+            }, "Quiet"));
             header.Children.Add(actions.Marg(top: 8));
         }
-        page.Children.Add(Line(scroller, top: header.Marg(bottom: 18)));
+        page.Children.Add(Line(scroller, top: header.Marg(bottom: 16)));
         RefreshCards();
     }
     FrameworkElement PeekLabel() => Row(Glyph("\uE7F4", 14).Marg(right: 8),
@@ -287,16 +322,38 @@ internal sealed class ManagerWindow : Window
     {
         if (cards == null || cards.ActualWidth < 100)
             return;
+        if (listView)
+        {
+            cards.ItemWidth = Math.Max(300, Math.Floor(cards.ActualWidth));
+            return;
+        }
         var n = Math.Max(1, Math.Floor(cards.ActualWidth / 282));
         cards.ItemWidth = Math.Floor(cards.ActualWidth / n);
     }
-    void RefreshCards()
+    IEnumerable<Widget> OrderedWidgets()
+    {
+        var baseList = Space.Widgets.Reverse();
+        return sortMode switch
+        {
+            1 => baseList.OrderBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase),
+            2 => baseList.OrderByDescending(w => Space.Last(w.Id).Last?.Time ?? DateTimeOffset.MinValue),
+            3 => baseList.OrderBy(w => Space.Next(w) ?? DateTimeOffset.MaxValue),
+            4 => baseList.OrderByDescending(w => Space.Last(w.Id).Error.Length > 0 ? 1 : 0).ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase),
+            _ => baseList
+        };
+    }
+    void RefreshCards(bool resetOrder = false)
     {
         if (cards == null)
             return;
+        if (resetOrder)
+        {
+            cards.Children.Clear();
+            visibleCards.Clear();
+        }
         var next = new Dictionary<Guid, FrameworkElement>();
         int index = 0;
-        foreach (var w in Space.Widgets.Reverse())
+        foreach (var w in OrderedWidgets())
         {
             if (section == "issues" && Space.Last(w.Id).Error == "")
                 continue;
@@ -304,10 +361,16 @@ internal sealed class ManagerWindow : Window
                 continue;
             if (section.StartsWith("g:") && section[2..] != w.Group)
                 continue;
+            if (kindFilter == "direct" && !w.DirectOnly)
+                continue;
+            if (kindFilter is "value" or "list" or "area" && w.Target.Kind != kindFilter)
+                continue;
             if (!string.IsNullOrWhiteSpace(query) &&
                 !(w.Name + " " + w.Group + " " + Host(w.Url)).Contains(query.Trim(), StringComparison.CurrentCultureIgnoreCase))
                 continue;
-            var item = !dirty.Contains(w.Id) && visibleCards.TryGetValue(w.Id, out var old) ? old : WidgetCard.Build(shell, w);
+            var item = !dirty.Contains(w.Id) && visibleCards.TryGetValue(w.Id, out var old)
+                ? old
+                : listView ? WidgetCard.BuildRow(shell, w) : WidgetCard.Build(shell, w);
             next.Add(w.Id, item);
             if (index >= cards.Children.Count || cards.Children[index] != item)
             {
