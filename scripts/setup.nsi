@@ -14,6 +14,7 @@ ManifestDPIAware true
   !define SHORTCUT "lens · 웹 위젯"
 !endif
 !define NTKEY "Software\Google\Chrome\NativeMessagingHosts\${HOSTNAME}"
+!define EDGENTKEY "Software\Microsoft\Edge\NativeMessagingHosts\${HOSTNAME}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 !define STARTUP "Software\Microsoft\Windows\CurrentVersion\Run"
 Name "lens"
@@ -44,6 +45,7 @@ SetCompressorDictSize 16
 Var Previous
 Var PreviousBuild
 Var PreviousHost
+Var PreviousEdgeHost
 Var Existing
 
 ; The new package cannot know which files were shipped by an older build.
@@ -83,6 +85,11 @@ Var Existing
     DeleteRegValue HKCU "${NTKEY}" ""
     DeleteRegKey /ifempty HKCU "${NTKEY}"
   ${EndIf}
+  ReadRegStr $1 HKCU "${EDGENTKEY}" ""
+  ${If} $1 == "$INSTDIR\app\host.json"
+    DeleteRegValue HKCU "${EDGENTKEY}" ""
+    DeleteRegKey /ifempty HKCU "${EDGENTKEY}"
+  ${EndIf}
   DeleteRegValue HKCU "${UNKEY}" "DisplayName"
   DeleteRegValue HKCU "${UNKEY}" "DisplayVersion"
   DeleteRegValue HKCU "${UNKEY}" "Publisher"
@@ -108,6 +115,12 @@ Function .onInit
     MessageBox MB_ICONSTOP "기존 Chrome 확장 연결이 다른 설치를 가리키고 있습니다." /SD IDOK
     Abort
   ${EndIf}
+  ReadRegStr $1 HKCU "${EDGENTKEY}" ""
+  ${If} $1 != ""
+  ${AndIf} $1 != "$INSTDIR\app\host.json"
+    MessageBox MB_ICONSTOP "기존 Edge 확장 연결이 다른 설치를 가리키고 있습니다." /SD IDOK
+    Abort
+  ${EndIf}
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
   ${If} $0 != ""
   ${AndIf} $0 != "$INSTDIR"
@@ -126,9 +139,12 @@ Function .onInit
   StrCpy $Existing "0"
   ReadRegStr $PreviousBuild HKCU "${UNKEY}" "DisplayVersion"
   ReadRegStr $PreviousHost HKCU "${NTKEY}" ""
+  ReadRegStr $PreviousEdgeHost HKCU "${EDGENTKEY}" ""
   IfFileExists "$INSTDIR\app\.lens-install" installed fresh
   fresh:
     StrCmp $PreviousHost "" +2
+    Goto conflict
+    StrCmp $PreviousEdgeHost "" +2
     Goto conflict
     StrCmp $0 "" checked conflict
   installed:
@@ -166,6 +182,7 @@ Section "lens"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors rollbacknew
   WriteRegStr HKCU "${NTKEY}" "" "$INSTDIR\app\host.json"
+  WriteRegStr HKCU "${EDGENTKEY}" "" "$INSTDIR\app\host.json"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "lens · 웹 위젯"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${BUILD}"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "Jihoon Lee"
@@ -194,6 +211,10 @@ Section "lens"
     ${If} $PreviousHost == ""
       DeleteRegValue HKCU "${NTKEY}" ""
       DeleteRegKey /ifempty HKCU "${NTKEY}"
+    ${EndIf}
+    ${If} $PreviousEdgeHost == ""
+      DeleteRegValue HKCU "${EDGENTKEY}" ""
+      DeleteRegKey /ifempty HKCU "${EDGENTKEY}"
     ${EndIf}
   ${Else}
     !insertmacro Unregister

@@ -24,6 +24,7 @@ internal static class SettingsView
         var keyLetters = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).ToArray();
         var keyIndex = Math.Clamp((int)options.HotkeyKey - 'A', 0, 25);
         var hotkeyKey = Choice("단축키 문자", keyLetters, keyIndex).WidthOf(74);
+        var battery = Choice("배터리 사용 시 동작", ["평소와 같이 갱신", "갱신 주기 2배로 감속", "자동 갱신 일시정지"], (int)options.Battery);
         var quiet = Switch("방해 금지 시간 사용", options.Quiet);
         var from = new TextBox { Text = options.QuietFrom.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("시작 시각");
         var to = new TextBox { Text = options.QuietUntil.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("종료 시각");
@@ -46,6 +47,7 @@ internal static class SettingsView
                     Theme = new[] { "system", "light", "dark" }[theme.SelectedIndex],
                     HotkeyModifiers = modValues[Math.Max(0, hotkeyMod.SelectedIndex)],
                     HotkeyKey = (uint)('A' + Math.Max(0, hotkeyKey.SelectedIndex)),
+                    Battery = (BatteryPolicy)Math.Clamp(battery.SelectedIndex, 0, 2),
                     Quiet = quiet.IsChecked == true,
                     QuietFrom = start,
                     QuietUntil = end
@@ -68,27 +70,39 @@ internal static class SettingsView
             Txt("위젯 모아 보기 / 숨기기 단축키", 12, "Soft", true).Marg(top: 14, bottom: 6),
             Row(hotkeyMod, Txt("+", 13, "Muted", true).Marg(8, 0, 8, 0), hotkeyKey),
             Txt(shell.ShortcutRegistered ? $"현재 등록됨: {shell.ShortcutText}" : "단축키를 등록할 수 없습니다. 다른 조합을 선택하거나 트레이 메뉴를 이용하세요.",
-                12, shell.ShortcutRegistered ? "Muted" : "Warning", wrap: true).Marg(top: 6), quiet.Marg(top: 14),
+                12, shell.ShortcutRegistered ? "Muted" : "Warning", wrap: true).Marg(top: 6),
+            Field("배터리 사용 시 동작", battery).Marg(top: 14, bottom: 0),
+            quiet.Marg(top: 14),
             Row(from, Txt("부터", 13, "Soft").Marg(8, 0, 14), to, Txt("까지", 13, "Soft").Marg(8)).Marg(top: 6),
             Txt("이 시간에는 변경 기록만 남습니다. 시작과 종료가 같으면 하루 내내 알림을 끕니다.", 12, "Muted", wrap: true).Marg(top: 8),
             Line(status, right: save).Marg(top: 16));
 
         var export = Btn("백업 저장", () => Export(owner, space), glyph: "\uE74E");
+        var exportPortable = Btn("이동식 백업 (암호)", () => ExportPortable(owner, space), glyph: "\uE72E");
         var import = Btn("백업 복원", () => Restore(owner, shell, redraw), glyph: "\uE777");
+        var backupActions = new WrapPanel();
+        backupActions.Children.Add(export.Marg(right: 8, bottom: 6));
+        backupActions.Children.Add(exportPortable.Marg(right: 8, bottom: 6));
+        backupActions.Children.Add(import.Marg(right: 8, bottom: 6));
+        backupActions.Children.Add(Btn("창 위치 복구", () =>
+        {
+            if (Ask(owner, "모든 위젯을 주 화면으로 이동하고 클릭 통과와 배치 잠금을 해제할까요?", confirmLabel: "위치 복구"))
+                shell.ResetPlacement();
+        }).Marg(bottom: 6));
         var backup = Col(Txt("백업과 배치", 16, "Ink", true),
-            Txt("위젯 설정과 배치를 이 PC의 현재 Windows 계정으로 보호합니다. 로그인, 이미지와 변경 기록은 포함하지 않습니다.", 13, "Soft", wrap: true).Marg(top: 9, bottom: 14),
-            Row(export.Marg(right: 8), import.Marg(right: 8), Btn("창 위치 복구", () =>
-            {
-                if (Ask(owner, "모든 위젯을 주 화면으로 이동하고 클릭 통과와 배치 잠금을 해제할까요?", confirmLabel: "위치 복구"))
-                    shell.ResetPlacement();
-            })));
+            Txt("일반 백업은 이 PC의 Windows 계정으로 보호하며, 이동식 백업은 암호(AES-256-GCM)로 보호해 다른 PC에서도 복원할 수 있습니다. 로그인·이미지·기록은 포함하지 않습니다.", 13, "Soft", wrap: true).Marg(top: 9, bottom: 14),
+            backupActions);
 
         var chromeKey = @"HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\" + LocalProtection.NativeName;
-        var registered = Registry.GetValue(chromeKey, "", null) is string path && File.Exists(path);
+        var edgeKey = @"HKEY_CURRENT_USER\Software\Microsoft\Edge\NativeMessagingHosts\" + LocalProtection.NativeName;
+        var chromeReady = Registry.GetValue(chromeKey, "", null) is string cPath && File.Exists(cPath);
+        var edgeReady = Registry.GetValue(edgeKey, "", null) is string ePath && File.Exists(ePath);
         var extensionFolder = Path.Combine(AppContext.BaseDirectory, "extension");
-        var ext = Col(Line(Txt("Chrome에서 보내기", 16, "Ink", true), right: Badge(registered ? "앱 연결 준비됨" : "연결 정보 없음", !registered, dot: true)),
-            Txt("선택 기능입니다. 확장을 사용하면 보던 페이지에서 조각을 보내 미리 볼 수 있습니다. 앱의 로그인 정보는 Chrome과 별개입니다.", 13, "Soft", wrap: true).Marg(top: 9),
-            Txt("직접 설치하려면 Chrome의 확장 프로그램 관리에서 개발자 모드를 켠 다음 압축해제된 확장 프로그램을 로드합니다.", 12, "Muted", wrap: true).Marg(top: 8));
+        var ext = Col(Line(Txt("Chrome · Edge에서 보내기", 16, "Ink", true),
+                right: Row(Badge(chromeReady ? "Chrome 준비됨" : "Chrome 미연결", !chromeReady, dot: true).Marg(right: 6),
+                    Badge(edgeReady ? "Edge 준비됨" : "Edge 미연결", !edgeReady, dot: true))),
+            Txt("선택 기능입니다. Chrome 또는 Microsoft Edge에서 확장을 로드하면 보던 페이지의 조각을 바로 보낼 수 있습니다. 앱의 로그인 정보는 브라우저와 별개입니다.", 13, "Soft", wrap: true).Marg(top: 9),
+            Txt("직접 설치하려면 브라우저 확장 관리에서 개발자 모드를 켠 다음 압축해제된 확장 프로그램을 로드합니다.", 12, "Muted", wrap: true).Marg(top: 8));
         if (Directory.Exists(extensionFolder))
             ext.Children.Add(Line(new Border(), left: Btn("확장 폴더 열기", () => System.Diagnostics.Process.Start(
                 new System.Diagnostics.ProcessStartInfo(extensionFolder) { UseShellExecute = true }), glyph: "\uE8B7")).Marg(top: 14));
@@ -117,6 +131,39 @@ internal static class SettingsView
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
+    public static void ExportPortable(Window owner, Workspace space)
+    {
+        var pass = LensDialog.Prompt(owner, "이동식 백업 암호", "다른 PC에서도 복원할 수 있는 암호(8자 이상)를 입력하세요.", secret: true, confirmLabel: "다음");
+        if (pass == null)
+            return;
+        if (pass.Length < 8)
+        {
+            Warn(owner, "백업 암호는 8자 이상으로 입력하세요.");
+            return;
+        }
+        var confirm = LensDialog.Prompt(owner, "이동식 백업 암호 확인", "같은 암호를 한 번 더 입력하세요.", secret: true, confirmLabel: "저장 위치 선택");
+        if (confirm == null)
+            return;
+        if (confirm != pass)
+        {
+            Warn(owner, "입력한 암호가 서로 다릅니다.");
+            return;
+        }
+        var dlg = new SaveFileDialog { Filter = "lens 설정 백업|*.lensbackup", FileName = "lens-portable-" + DateTime.Now.ToString("yyyyMMdd") + ".lensbackup" };
+        if (dlg.ShowDialog(owner) != true)
+            return;
+        var temp = dlg.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, space.Store.ExportPortable(pass));
+            File.Move(temp, dlg.FileName, true);
+            Info(owner, "암호로 보호된 이동식 백업을 저장했습니다.");
+        }
+        catch (InvalidDataException ex) { Warn(owner, ex.Message); }
+        catch (Exception) { Warn(owner, "이동식 백업을 저장할 수 없습니다."); }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
     public static void Restore(Window owner, Shell shell, Action redraw)
     {
         var dlg = new OpenFileDialog { Filter = "lens 설정 백업|*.lensbackup", CheckFileExists = true };
@@ -126,7 +173,18 @@ internal static class SettingsView
         {
             if (new FileInfo(dlg.FileName).Length > 16 * 1024 * 1024)
                 throw new InvalidDataException();
-            var plan = shell.Space.Store.PlanRestore(shell.Space.Store.PreviewBackup(File.ReadAllBytes(dlg.FileName)));
+            var bytes = File.ReadAllBytes(dlg.FileName);
+            Backup previewed;
+            if (PortableBackup.IsPortable(bytes))
+            {
+                var pass = LensDialog.Prompt(owner, "이동식 백업 암호 입력", "이 백업 파일의 암호를 입력하세요.", secret: true, confirmLabel: "열기");
+                if (pass == null)
+                    return;
+                previewed = shell.Space.Store.PreviewPortableBackup(bytes, pass);
+            }
+            else
+                previewed = shell.Space.Store.PreviewBackup(bytes);
+            var plan = shell.Space.Store.PlanRestore(previewed);
             if (!DiagnosticsView.ConfirmRestore(owner, plan))
                 return;
             shell.Space.Restore(plan.Backup);
@@ -134,6 +192,6 @@ internal static class SettingsView
             redraw();
         }
         catch (InvalidDataException ex) { Warn(owner, ex.Message); }
-        catch (Exception) { Warn(owner, "복원할 수 없습니다. 같은 PC와 Windows 계정에서 만든 백업인지 확인하세요."); }
+        catch (Exception) { Warn(owner, "복원할 수 없습니다. 같은 PC·계정이거나 올바른 백업 암호인지 확인하세요."); }
     }
 }

@@ -10,9 +10,10 @@ if ($PreviousSetup) {
 $Root = Join-Path $env:LOCALAPPDATA 'Programs\LensWidgets-QA'
 $Data = Join-Path $env:LOCALAPPDATA 'LensWidgets-QA'
 $HostKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\io.github.lens.widgets_qa'
+$EdgeHostKey = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\io.github.lens.widgets_qa'
 $InstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LensWidgets-QA'
 $StartLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Lens-QA.lnk'
-foreach ($p in @($Root, $HostKey, $InstallKey, $StartLink, $Data)) {
+foreach ($p in @($Root, $HostKey, $EdgeHostKey, $InstallKey, $StartLink, $Data)) {
     if (Test-Path -LiteralPath $p) { throw "Expected a clean QA target at $p" }
 }
 function Invoke-LensSetup([string]$Path, [switch]$ExpectFailure) {
@@ -26,6 +27,7 @@ function Invoke-LensSetup([string]$Path, [switch]$ExpectFailure) {
 }
 function Assert-LensPayload {
     if ((Get-Item -LiteralPath $HostKey).GetValue('') -ne "$Root\app\host.json") { throw 'Registry path' }
+    if ((Get-Item -LiteralPath $EdgeHostKey).GetValue('') -ne "$Root\app\host.json") { throw 'Edge registry path' }
     if (!(Test-Path -LiteralPath $StartLink)) { throw 'Shortcut missing' }
     $Native = Get-Content "$Root\app\host.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($Native.name -ne 'io.github.lens.widgets_qa') { throw 'Incorrect QA host' }
@@ -95,7 +97,7 @@ Remove-ItemProperty -LiteralPath $InstallKey -Name 'TestUnrelated'
 $key = Get-Item -LiteralPath $InstallKey
 if ($key.ValueCount -or $key.SubKeyCount) { throw 'Leftover uninstall registration' }
 Remove-Item -LiteralPath $InstallKey
-foreach ($p in @("$Root\app","$Root\old","$Root\uninstall.exe",$HostKey,$InstallKey,$StartLink)) {
+foreach ($p in @("$Root\app","$Root\old","$Root\uninstall.exe",$HostKey,$EdgeHostKey,$InstallKey,$StartLink)) {
     if (Test-Path -LiteralPath $p) { throw "Not removed $p" }
 }
 if ((Get-Content -LiteralPath $marker) -ne 'not part of the package') { throw 'Unexpected user file change' }

@@ -90,6 +90,10 @@ internal static class ContractTests
             Throws<InvalidDataException>(() => (w with { Rule = new(AlertType.DeltaAtLeast, "0") }).Check());
             Throws<InvalidDataException>(() => (w with { Rule = new(AlertType.PercentChange, "-5") }).Check());
             (w with { Rule = new(AlertType.PercentChange, "2.5") }).Check();
+            Throws<InvalidDataException>(() => (w with { Style = new WidgetStyle { Accent = "neon" } }).Check());
+            Throws<InvalidDataException>(() => (w with { ActiveHours = new ActiveSchedule { Enabled = true, DaysMask = 0 } }).Check());
+            var preset = new LayoutPreset("업무", [new WidgetPlacement(w.Id, 10, 20, 300, 180, 96, false, true, 0.9)]);
+            Check(preset.Valid());
         });
     }
 }

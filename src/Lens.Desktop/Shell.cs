@@ -54,6 +54,8 @@ internal sealed class Shell : IDisposable
             tray.ContextMenuStrip.Items.Add("위젯 추가", null, (_, _) => Browse(""));
             tray.ContextMenuStrip.Items.Add("모두 갱신", null, (_, _) => _ = Space.RefreshVisible());
             tray.ContextMenuStrip.Items.Add("위젯 모아 보기 / 숨기기", null, (_, _) => ToggleWidgets());
+            tray.ContextMenuStrip.Items.Add("오른쪽 사이드바 정렬", null, (_, _) => ArrangeWidgets(grid: false));
+            tray.ContextMenuStrip.Items.Add("격자 자동 정렬", null, (_, _) => ArrangeWidgets(grid: true));
             tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
             tray.ContextMenuStrip.Items.Add("lens 종료", null, (_, _) => Quit());
             tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Manage(); };
@@ -207,6 +209,70 @@ internal sealed class Shell : IDisposable
         }
     }
 
+    public void ArrangeWidgets(bool grid, string? groupOnly = null)
+    {
+        hidden = false;
+        peeking = false;
+        var targets = Space.Widgets
+            .Where(w => groupOnly == null ? !Space.Hidden(w) : w.Group == groupOnly)
+            .ToArray();
+        if (targets.Length == 0)
+            return;
+        var screen = Forms.Screen.PrimaryScreen ?? Forms.Screen.AllScreens[0];
+        var dpi = windows.TryGetValue(targets[0].Id, out var sampleWin) ? Math.Max(96, Win.Measure(Win.Handle(sampleWin), targets[0].Layout).Dpi) : 96;
+        var plan = grid
+            ? LayoutPresets.ArrangeGrid(targets, screen.WorkingArea, dpi)
+            : LayoutPresets.ArrangeSidebar(targets, screen.WorkingArea, dpi);
+        var topology = Win.MonitorSignature();
+        foreach (var (id, pos) in plan)
+        {
+            var remembered = pos.RememberTopology(topology);
+            Space.Layout(id, remembered);
+            if (windows.TryGetValue(id, out var win))
+            {
+                win.Reveal(true, true);
+                win.Relocate(temporary: true);
+            }
+        }
+        manager.ScheduleRefresh();
+    }
+
+    public void ApplyPreset(string name)
+    {
+        var preset = Space.Options.Presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.Ordinal));
+        if (preset == null)
+            return;
+        hidden = false;
+        peeking = false;
+        var map = preset.Items.ToDictionary(i => i.WidgetId);
+        var topology = Win.MonitorSignature();
+        foreach (var w in Space.Widgets.ToArray())
+        {
+            if (!map.TryGetValue(w.Id, out var p))
+                continue;
+            var next = (w.Layout with
+            {
+                Placed = true,
+                X = p.X,
+                Y = p.Y,
+                Width = p.Width,
+                Height = p.Height,
+                Dpi = p.Dpi,
+                Hidden = p.Hidden,
+                Top = p.Top,
+                Opacity = p.Opacity
+            }).RememberTopology(topology);
+            Space.Layout(w.Id, next);
+            if (windows.TryGetValue(w.Id, out var win))
+            {
+                win.Reveal(!next.Hidden, !next.Hidden);
+                if (!next.Hidden)
+                    win.Relocate(temporary: true);
+            }
+        }
+        manager.ScheduleRefresh();
+    }
+
     public ContextMenu Actions(Widget w)
     {
         var id = w.Id;
@@ -244,6 +310,10 @@ internal sealed class Shell : IDisposable
         Add(w.Layout.Hidden ? "위젯 표시" : "위젯 숨기기", () => Layout(p => p with { Hidden = !p.Hidden }));
         Add("항상 위", () => Layout(p => p with { Top = !p.Top }), w.Layout.Top);
         Add("배치 잠금", () => Layout(p => p with { Locked = !p.Locked }), w.Layout.Locked);
+        if (!compact)
+            Add("제목바 표시", () => EditState(x => x with { Style = x.Style with { ShowHeader = !x.Style.ShowHeader } }), w.Style.ShowHeader);
+        if (w.Target.Kind == "area")
+            Add("비율 유지", () => EditState(x => x with { Style = x.Style with { LockAspect = !x.Style.LockAspect } }), w.Style.LockAspect);
         Add("마우스 클릭 통과", () =>
         {
             if (!w.Layout.PassThrough)

@@ -35,5 +35,29 @@ internal static class ScheduleTests
             var result = Comparison.Observe(w, Start with { NetworkFailures = 2 }, First, new());
             Check(Schedule.Next(w, result.Observation) == Now.AddMinutes(5));
         });
+        suite.Run("active schedule skips off-hours without false gaps and respects battery multiplier", () =>
+        {
+            // 2026-12-21 is Monday (UTC)
+            var mondayMorning = new DateTimeOffset(2026, 12, 21, 8, 30, 0, TimeSpan.Zero);
+            var weekdays = new ActiveSchedule { Enabled = true, DaysMask = 0x3E, From = new(9, 0), Until = new(18, 0) };
+            var scheduled = w with { ActiveHours = weekdays };
+            Check(!weekdays.IsActive(mondayMorning.UtcDateTime));
+            Check(weekdays.IsActive(new DateTime(2026, 12, 21, 9, 0, 0)));
+            Check(!weekdays.IsActive(new DateTime(2026, 12, 21, 18, 0, 0)));
+            var next = Schedule.Next(scheduled, new Observation { Attempted = mondayMorning }, 1, mondayMorning, TimeZoneInfo.Utc);
+            Equal(new DateTimeOffset(2026, 12, 21, 9, 0, 0, TimeSpan.Zero), next);
+            // Sleeping from Friday 17:58 to Monday 08:50 should NOT mark an observation gap outside active hours.
+            var fridayEnd = new DateTimeOffset(2026, 12, 18, 17, 58, 0, TimeSpan.Zero);
+            var mondayBeforeOpen = new DateTimeOffset(2026, 12, 21, 8, 50, 0, TimeSpan.Zero);
+            var noGap = Schedule.AfterInterruption(scheduled, new Observation { Attempted = fridayEnd }, mondayBeforeOpen, TimeZoneInfo.Utc);
+            Check(noGap.MissedFrom == null);
+            // Overnight schedule (22:00 ~ 06:00)
+            var night = new ActiveSchedule { Enabled = true, DaysMask = 0x7F, From = new(22, 0), Until = new(6, 0) };
+            Check(night.IsActive(new DateTime(2026, 12, 21, 23, 0, 0)));
+            Check(night.IsActive(new DateTime(2026, 12, 22, 2, 0, 0)));
+            Check(!night.IsActive(new DateTime(2026, 12, 22, 12, 0, 0)));
+            // Battery 2x slowdown multiplier
+            Equal(Now.AddMinutes(10), Schedule.Next(w, Start, intervalMultiplier: 2));
+        });
     }
 }

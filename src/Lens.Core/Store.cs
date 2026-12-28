@@ -86,6 +86,9 @@ public sealed class Store : IDisposable
         if (options.Theme is not ("light" or "dark" or "system") || options.PausedGroups == null || options.HiddenGroups == null ||
             options.RecentUrls == null || options.RecentUrls.Length > 12 || options.RecentUrls.Any(url => !Wire.IsWeb(url)) ||
             options.HotkeyModifiers is 0 or > 0x000F || options.HotkeyKey is < 0x30 or > 0x5A ||
+            !Enum.IsDefined(options.Battery) || options.Presets == null || options.Presets.Length > 12 ||
+            options.Presets.Any(p => p?.Valid() != true) ||
+            options.Presets.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != options.Presets.Length ||
             options.HiddenGroups.Concat(options.PausedGroups).Any(group => group is not { Length: > 0 and <= 60 }))
             throw new InvalidDataException("화면과 그룹 설정을 확인하세요.");
     }
@@ -289,6 +292,24 @@ public sealed class Store : IDisposable
         if (data.Length > 16 * 1024 * 1024)
             throw new InvalidDataException("백업이 너무 큽니다.");
         return data;
+    }
+    public byte[] ExportPortable(string passphrase) => ExportPortable(Settings(), Widgets(), passphrase);
+    public byte[] ExportPortable(Options options, IEnumerable<Widget> widgets, string passphrase)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(new Backup(1, options, widgets.Where(w => w.RemovedAt == null).ToArray()), Wire.Json);
+        var data = PortableBackup.Seal(json, passphrase);
+        if (data.Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("백업이 너무 큽니다.");
+        return data;
+    }
+    public Backup PreviewPortableBackup(byte[] bytes, string passphrase)
+    {
+        if (bytes.Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("백업이 너무 큽니다.");
+        var json = PortableBackup.Open(bytes, passphrase);
+        var backup = JsonSerializer.Deserialize<Backup>(json, Wire.Json) ??
+            throw new InvalidDataException("저장된 내용을 읽을 수 없습니다.");
+        return Validate(backup);
     }
     public Backup PreviewBackup(byte[] bytes)
     {

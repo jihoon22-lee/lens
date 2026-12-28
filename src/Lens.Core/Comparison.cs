@@ -227,9 +227,9 @@ public static partial class Comparison
 
 public static class Schedule
 {
-    public static Observation AfterInterruption(Widget w, Observation obs, DateTimeOffset now)
+    public static Observation AfterInterruption(Widget w, Observation obs, DateTimeOffset now, TimeZoneInfo? tz = null)
     {
-        if (obs.Attempted == null || Next(w, obs) is not { } due || due >= now)
+        if (obs.Attempted == null || Next(w, obs, 1, now, tz) is not { } due || due >= now)
             return obs;
         return obs with
         {
@@ -238,9 +238,21 @@ public static class Schedule
             MissedUntil = now
         };
     }
-    public static DateTimeOffset? Next(Widget w, Observation obs) =>
-        w.Paused || w.DirectOnly ? null :
-            (obs.Attempted ?? DateTimeOffset.MinValue).AddMinutes(Math.Min(1440, w.Interval * (1 << Math.Clamp(obs.NetworkFailures, 0, 3))));
+    public static DateTimeOffset? Next(Widget w, Observation obs) => Next(w, obs, 1, null, null);
+    public static DateTimeOffset? Next(Widget w, Observation obs, int intervalMultiplier, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
+    {
+        if (w.Paused || w.DirectOnly)
+            return null;
+        var scale = Math.Clamp(intervalMultiplier, 1, 4);
+        var minutes = Math.Min(1440, w.Interval * scale * (1 << Math.Clamp(obs.NetworkFailures, 0, 3)));
+        var due = obs.Attempted is { } attempted ? attempted.AddMinutes(minutes) : DateTimeOffset.MinValue;
+        if (w.ActiveHours is { Enabled: true } active)
+        {
+            var anchor = due == DateTimeOffset.MinValue ? (now ?? DateTimeOffset.UtcNow) : due;
+            return active.NextStart(anchor, tz);
+        }
+        return due;
+    }
     public static IEnumerable<IGrouping<(string Url, int Width, int Height), Widget>> Batches(IEnumerable<Widget> due) =>
         due.GroupBy(w => (w.Url, w.Target.Viewport[0], w.Target.Viewport[1]));
 }

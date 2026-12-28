@@ -254,7 +254,10 @@ internal sealed class ManagerWindow : Window
             _ => section[2..]
         };
         var add = Btn("위젯 추가", () => shell.Browse(""), "Primary", "\uE710");
+        var layoutBtn = Tool("\uF0E2", "배치 · 프리셋", () => { });
+        layoutBtn.Click += (_, _) => OpenLayoutMenu(layoutBtn, section.StartsWith("g:") ? section[2..] : null);
         var head = Line(Txt(title, 25, "Ink", true), right: Row(
+            layoutBtn.Marg(right: 4),
             Tool("\uE72C", "모두 갱신", () => _ = Space.RefreshVisible()).Marg(right: 6), add)).Marg(bottom: 18);
         peek = Btn("위젯 모아 보기 / 숨기기", shell.ToggleWidgets, "Quiet");
         peek.Content = PeekLabel();
@@ -391,5 +394,54 @@ internal sealed class ManagerWindow : Window
         if (index == 0)
             cards.Children.Add(Txt(section == "issues" ? "확인이 필요한 위젯이 없습니다." : "조건에 맞는 위젯이 없습니다.", 14, "Muted").Marg(top: 12));
         SizeCards();
+    }
+    void OpenLayoutMenu(FrameworkElement anchor, string? activeGroup)
+    {
+        var menu = new ContextMenu();
+        void Add(string label, Action action)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        Add("오른쪽 사이드바 자동 정렬", () => shell.ArrangeWidgets(grid: false));
+        Add("격자 자동 정렬", () => shell.ArrangeWidgets(grid: true));
+        if (activeGroup != null)
+            Add($"‘{activeGroup}’ 그룹만 격자 정렬", () => shell.ArrangeWidgets(grid: true, groupOnly: activeGroup));
+        menu.Items.Add(new Separator());
+        Add("현재 배치를 프리셋으로 저장…", () =>
+        {
+            var name = LensDialog.Prompt(this, "레이아웃 프리셋 저장", "현재 위젯의 위치·크기·표시 상태를 프리셋으로 저장합니다.", confirmLabel: "저장");
+            if (string.IsNullOrWhiteSpace(name))
+                return;
+            try
+            {
+                Space.SavePreset(name);
+                Info(this, $"‘{name.Trim()}’ 프리셋을 저장했습니다.");
+            }
+            catch (InvalidDataException ex) { Warn(this, ex.Message); }
+        });
+        var presets = Space.Options.Presets;
+        if (presets.Length > 0)
+        {
+            menu.Items.Add(new Separator());
+            foreach (var preset in presets)
+            {
+                var pName = preset.Name;
+                Add("프리셋 적용  ·  " + pName, () => shell.ApplyPreset(pName));
+            }
+            var delMenu = new MenuItem { Header = "프리셋 삭제" };
+            foreach (var preset in presets)
+            {
+                var pName = preset.Name;
+                var delItem = new MenuItem { Header = pName };
+                delItem.Click += (_, _) => Space.DeletePreset(pName);
+                delMenu.Items.Add(delItem);
+            }
+            menu.Items.Add(delMenu);
+        }
+        menu.PlacementTarget = anchor;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
     }
 }

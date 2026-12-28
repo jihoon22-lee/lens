@@ -10,9 +10,10 @@ internal sealed class EditorWindow : Window
     readonly Observation state;
     readonly Snapshot? snapshot;
     readonly bool reset;
-    readonly TextBox name, group, minutes, limit, term, consecutive, cooldown;
-    readonly ComboBox mode, rule, sensitivity;
-    readonly CheckBox manual, top;
+    readonly TextBox name, group, minutes, limit, term, consecutive, cooldown, activeFrom, activeUntil;
+    readonly ComboBox mode, rule, sensitivity, cardStyle, accentColor;
+    readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled;
+    readonly CheckBox[] dayBoxes = new CheckBox[7];
     readonly Border preview;
     readonly List<(int index, CheckBox box)> columns = [];
     readonly List<(string key, CheckBox box)> rowOptions = [];
@@ -42,6 +43,35 @@ internal sealed class EditorWindow : Window
         mode = Choice("보기", isArea ? ["원본 영역"] : ["원본 모양", "간결하게"], draft.Compact ? 1 : 0);
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Switch("항상 위에 고정", draft.Layout.Top);
+        showHeader = Switch("원본 모양에 제목바 표시", draft.Style.ShowHeader);
+        lockAspect = Switch("크기 조절 시 비율 유지", draft.Style.LockAspect);
+        cardStyle = Choice("카드 스타일", ["기본 카드", "미니멀 테두리", "반투명 글래스"], (int)draft.Style.Card);
+        string[] accentKeys = ["", "teal", "blue", "amber", "rose", "violet", "slate"];
+        accentColor = Choice("강조 색상", ["기본 (민트)", "청록", "파랑", "호박", "로즈", "보라", "슬레이트"],
+            Math.Max(0, Array.IndexOf(accentKeys, draft.Style.Accent)));
+        var schedule = draft.ActiveHours ?? new ActiveSchedule();
+        activeEnabled = Switch("지정 시간대에만 자동 갱신", schedule.Enabled);
+        activeFrom = new TextBox { Text = schedule.From.ToString("HH:mm"), MaxLength = 5 }.WidthOf(96).Named("활성 시작 시각");
+        activeUntil = new TextBox { Text = schedule.Until.ToString("HH:mm"), MaxLength = 5 }.WidthOf(96).Named("활성 종료 시각");
+        string[] dayNames = ["일", "월", "화", "수", "목", "금", "토"];
+        var dayRow = new WrapPanel();
+        for (int d = 0; d < 7; d++)
+        {
+            var box = Toggle(dayNames[d], (schedule.DaysMask & (1 << d)) != 0);
+            dayBoxes[d] = box;
+            dayRow.Children.Add(box.Marg(right: 8));
+        }
+        var scheduleExpander = new Expander
+        {
+            Header = "활성 갱신 시간대  ·  선택",
+            IsExpanded = schedule.Enabled,
+            Content = Col(
+                activeEnabled,
+                dayRow.Marg(top: 8),
+                Row(activeFrom, Txt("부터", 12, "Soft").Marg(8, 0, 12), activeUntil, Txt("까지", 12, "Soft").Marg(8)).Marg(top: 8),
+                Txt("비활성 시간대에는 자동 갱신을 쉬고 ‘예약 대기’로 표시됩니다.", 11, "Muted", wrap: true).Marg(top: 6)).Marg(top: 6)
+        };
+        scheduleExpander.SetResourceReference(ForegroundProperty, "Soft");
         alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
             [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.RowRemoved, AlertType.Appears, AlertType.Disappears] :
             [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
@@ -166,9 +196,14 @@ internal sealed class EditorWindow : Window
             }
             displayItems.Add(Field("최대 표시 행 (1~100)", limit).Marg(top: 12, bottom: 0));
         }
-        displayItems.Add(top.Marg(top: 12));
+        displayItems.Add(Line(Field("카드 스타일", cardStyle).Marg(bottom: 0), right: Field("강조 색상", accentColor).WidthOf(150).Marg(left: 14, bottom: 0)).Marg(top: 12));
+        displayItems.Add(top.Marg(top: 10));
+        displayItems.Add(showHeader.Marg(top: 4));
+        if (isArea)
+            displayItems.Add(lockAspect.Marg(top: 4));
         if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
             displayItems.Add(manual.Marg(top: 6));
+        displayItems.Add(scheduleExpander.Marg(top: 8));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
         var alertSection = Section("알림 조건", Field("변경 알림", rule), criteria, sensitivityField, advanced).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
@@ -237,6 +272,9 @@ internal sealed class EditorWindow : Window
         name.TextChanged += (_, _) => Draw();
         mode.SelectionChanged += (_, _) => Draw();
         limit.TextChanged += (_, _) => Draw();
+        accentColor.SelectionChanged += (_, _) => Draw();
+        showHeader.Checked += (_, _) => Draw();
+        showHeader.Unchecked += (_, _) => Draw();
         Loaded += (_, _) => { name.Focus(); name.SelectAll(); };
         Draw();
     }
@@ -249,6 +287,22 @@ internal sealed class EditorWindow : Window
         _ = int.TryParse(consecutive.Text, out int hits);
         if (!int.TryParse(cooldown.Text, out int hold))
             hold = -1;
+        string[] accentKeys = ["", "teal", "blue", "amber", "rose", "violet", "slate"];
+        int daysMask = 0;
+        for (int d = 0; d < 7; d++)
+            if (dayBoxes[d].IsChecked == true)
+                daysMask |= 1 << d;
+        var hasFrom = TimeOnly.TryParseExact(activeFrom.Text, "HH:mm", out var fromTime);
+        var hasUntil = TimeOnly.TryParseExact(activeUntil.Text, "HH:mm", out var untilTime);
+        ActiveSchedule? activeHours = activeEnabled.IsChecked == true
+            ? new ActiveSchedule
+            {
+                Enabled = true,
+                DaysMask = daysMask,
+                From = hasFrom ? fromTime : new TimeOnly(9, 0),
+                Until = hasUntil ? untilTime : new TimeOnly(18, 0)
+            }
+            : null;
         var picks = columns.Where(p => p.box.IsChecked == true).Select(p => p.index).ToArray();
         return original with
         {
@@ -262,6 +316,14 @@ internal sealed class EditorWindow : Window
             Layout = original.Layout with
             {
                 Top = top.IsChecked == true
+            },
+            ActiveHours = activeHours,
+            Style = new WidgetStyle
+            {
+                Card = (CardStyle)Math.Clamp(cardStyle.SelectedIndex, 0, 2),
+                ShowHeader = showHeader.IsChecked == true,
+                Accent = accentKeys[Math.Clamp(accentColor.SelectedIndex, 0, accentKeys.Length - 1)],
+                LockAspect = lockAspect.IsChecked == true
             },
             ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
             Rule = SelectedAlert() == AlertType.None ? new() : new(SelectedAlert(), term.Text.Trim(), hits, hold,
@@ -282,7 +344,11 @@ internal sealed class EditorWindow : Window
     {
         try
         {
+            if (activeEnabled.IsChecked == true && (!TimeOnly.TryParseExact(activeFrom.Text, "HH:mm", out _) || !TimeOnly.TryParseExact(activeUntil.Text, "HH:mm", out _)))
+                throw new InvalidDataException("활성 시간대를 24시간 형식(예: 09:00)으로 입력하세요.");
             var w = Draft();
+            if (w.ActiveHours?.Enabled == true && w.ActiveHours.DaysMask == 0)
+                throw new InvalidDataException("활성 요일을 하루 이상 선택하세요.");
             if (w.Rule.Consecutive is < 1 or > 10 || w.Rule.CooldownMinutes is < 0 or > 1440)
                 throw new InvalidDataException("연속 확인은 1~10회, 재알림 제한은 0~1,440분으로 설정하세요.");
             w.Check();
