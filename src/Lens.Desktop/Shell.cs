@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 using Microsoft.Win32;
@@ -53,6 +54,7 @@ internal sealed class Shell : IDisposable
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             SystemEvents.UserPreferenceChanged += PreferenceChanged;
             SystemEvents.PowerModeChanged += PowerChanged;
+            NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
         }
         manager = new ManagerWindow(this);
         Space.Notify += AlertUser;
@@ -88,6 +90,8 @@ internal sealed class Shell : IDisposable
         browser.ShowDialog();
         if (browser.SavedId is { } saved && w == null)
             Added(saved);
+        else if (w != null && !reselect)
+            _ = Space.RefreshSiteAuthFailures(browser.VisitedUrl ?? w.Url);
     }
     void Added(Guid id)
     {
@@ -187,10 +191,11 @@ internal sealed class Shell : IDisposable
                 Locked = false,
                 Opacity = 1,
                 Zoom = 1,
-                Top = false
+                Top = false,
+                MonitorLayouts = null
             };
             Space.Layout(w.Id, p);
-            windows[w.Id].Relocate();
+            windows[w.Id].Relocate(temporary: false);
             i++;
         }
     }
@@ -285,16 +290,21 @@ internal sealed class Shell : IDisposable
             "표시 내용이 바뀌었습니다." : after[..Math.Min(after.Length, 158)];
         tray.ShowBalloonTip(4500);
     }
-    void DisplayChanged(object? sender, EventArgs e) => Application.Current?.Dispatcher.BeginInvoke(Relocate);
+    void DisplayChanged(object? sender, EventArgs e) => Application.Current?.Dispatcher.BeginInvoke(() => Relocate(temporary: true));
     void PowerChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Resume)
-            Application.Current?.Dispatcher.BeginInvoke(Space.Resume);
+            Application.Current?.Dispatcher.BeginInvoke(() => _ = Space.ResumeAfterWake());
     }
-    public void Relocate()
+    void NetworkChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (e.IsAvailable)
+            Application.Current?.Dispatcher.BeginInvoke(Space.OnNetworkAvailable);
+    }
+    public void Relocate(bool temporary = false)
     {
         foreach (var win in windows.Values)
-            win.Relocate();
+            win.Relocate(temporary);
     }
     void PreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
     {
@@ -390,6 +400,7 @@ internal sealed class Shell : IDisposable
             SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             SystemEvents.UserPreferenceChanged -= PreferenceChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;
+            NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
             if (ShortcutRegistered)
                 Win.Unregister(receiver.Handle);
             receiver.Dispose();

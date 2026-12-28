@@ -125,7 +125,7 @@ internal sealed class WidgetWindow : Window
         {
             var handle = Win.Handle(this);
             HwndSource.FromHwnd(handle)?.AddHook(Messages);
-            Win.Move(handle, w.Layout, shell.Count - 1);
+            Win.Move(handle, w.Layout, shell.Count - 1, Win.MonitorSignature());
             initialized = true;
         };
         ContentRendered += (_, _) =>
@@ -158,12 +158,13 @@ internal sealed class WidgetWindow : Window
         disposing = true;
         Close();
     }
-    public void Relocate()
+    public void Relocate(bool temporary = false)
     {
         if (!initialized || Space.Find(id) is not { } widget)
             return;
-        Win.Move(Win.Handle(this), widget.Layout);
-        Persist();
+        Win.Move(Win.Handle(this), widget.Layout, 0, Win.MonitorSignature());
+        if (!temporary)
+            Persist();
     }
     void OpenMenu(FrameworkElement owner)
     {
@@ -200,7 +201,8 @@ internal sealed class WidgetWindow : Window
         }
         var active = Space.IsBusy(id);
         note.Text = active ? "갱신 중…" : Space.Paused(w) ? "일시정지" : state.Error != "" ?
-            state.Last == null ? "확인 필요" : "이전 내용 · " + Workspace.Time(state.Last.Time) :
+            state.Last == null ? (state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요" : "확인 필요") :
+            (state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요 · " : "이전 내용 · ") + Workspace.Time(state.Last.Time) :
             w.DirectOnly ? "직접 갱신 · " + Workspace.Time(state.Last?.Time) : "";
         layers.Children[1].Visibility = note.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ToolTip = Space.Summary(w);
@@ -216,7 +218,7 @@ internal sealed class WidgetWindow : Window
     {
         if (!initialized || disposing || !IsVisible)
             return;
-        Change(p => Win.Measure(Win.Handle(this), p));
+        Change(p => Win.Measure(Win.Handle(this), p, Win.MonitorSignature()));
         Win.Level(Win.Handle(this), Topmost, shell.IsPeeking);
     }
     nint Messages(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -226,6 +228,12 @@ internal sealed class WidgetWindow : Window
             Win.Snap(hwnd, lParam, shell.Neighbors(id));
             handled = true;
             return 1;
+        }
+        if (msg == 0x02E0)
+        {
+            Win.ApplyDpiChange(hwnd, lParam);
+            handled = true;
+            return 0;
         }
         return 0;
     }

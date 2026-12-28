@@ -34,6 +34,11 @@ internal static class FirstRun
         var recovered = Win.Placement(last, primary, 120, 0);
         if (!primary.Contains(recovered) || recovered.Width != 500)
             throw new Exception("removed monitor");
+        var sigA = Win.MonitorSignature([(primary, primary), (second, second)]);
+        var sigB = Win.MonitorSignature([(second, second), (primary, primary)]);
+        var sigSingle = Win.MonitorSignature([(primary, primary)]);
+        if (sigA != sigB || sigA == sigSingle || sigA.Length != 16)
+            throw new Exception("monitor topology signature");
         var work = Forms.Screen.FromHandle(hwnd).WorkingArea;
         var bounds = new Win.Bounds { Left = work.Left + 5, Top = work.Top + 7, Right = work.Left + 205, Bottom = work.Top + 127 };
         var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<Win.Bounds>());

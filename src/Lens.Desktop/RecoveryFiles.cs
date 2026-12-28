@@ -7,6 +7,7 @@ internal sealed class RecoveryFiles(string root)
     public string DirectoryPath { get; } = Path.Combine(root, "Recovery");
     const string Prefix = "lens-auto-";
     public int Count => Owned().Count();
+    public string? Latest() => Owned().FirstOrDefault()?.FullName;
     IEnumerable<FileInfo> Owned()
     {
         if (!Directory.Exists(DirectoryPath))

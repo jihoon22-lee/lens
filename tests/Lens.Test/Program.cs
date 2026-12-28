@@ -469,6 +469,41 @@ Run("a protection failure midway through restore rolls back both settings and wi
     Check(store.Settings().Theme == "dark" && store.Widgets().Single().Name == w.Name &&
         store.Last(w.Id).Last?.Reading.Text == first.Reading.Text);
 });
+Run("monitor topology layouts survive unplug/replug and round-trip cleanly", () =>
+{
+    var dual = new Position { Placed = true, X = -1200, Y = 80, Width = 420, Height = 240, Dpi = 144 }
+        .RememberTopology("dual-ab");
+    var single = dual with { X = 40, Y = 40, Width = 360, Height = 200, Dpi = 96 };
+    single = single.RememberTopology("single-a");
+    var backToDual = single.ForTopology("dual-ab");
+    Check(backToDual.X == -1200 && backToDual.Y == 80 && backToDual.Width == 420 && backToDual.Dpi == 144);
+    var unknown = single.ForTopology("unknown-c");
+    Check(unknown.X == 40 && unknown.Y == 40);
+    var json = JsonSerializer.Serialize(w with { Layout = single }, Wire.Json);
+    var restored = JsonSerializer.Deserialize<Widget>(json, Wire.Json)!;
+    restored.Check();
+    Check(restored.Layout == single);
+    var many = single;
+    for (int i = 0; i < 16; i++)
+        many = many.RememberTopology("topo-" + i);
+    Check(many.MonitorLayouts!.Count == 12 && many.MonitorLayouts.ContainsKey("topo-15"));
+    var badRect = single with { MonitorLayouts = new() { ["bad"] = new(0, 0, 20, 20, 96) } };
+    var invalid = false;
+    try
+    { (w with { Layout = badRect }).Check(); }
+    catch (InvalidDataException) { invalid = true; }
+    Check(invalid);
+});
+Run("legacy observation JSON defaults FailureKind and Store.Maintain preserves data", () =>
+{
+    var legacyObs = JsonSerializer.Deserialize<Observation>("""{"error":"offline","networkFailures":2}""", Wire.Json)!;
+    Check(legacyObs.FailureKind == ErrorKind.None && legacyObs.NetworkFailures == 2);
+    using var store = new Store(":memory:", new TestOnly());
+    store.Save(w, start with { Error = "auth", FailureKind = ErrorKind.AuthRequired });
+    store.Maintain();
+    var loaded = store.Last(w.Id);
+    Check(loaded.FailureKind == ErrorKind.AuthRequired && loaded.Last?.Reading.Text == first.Reading.Text);
+});
 cases.Add(new XAttribute("tests", cases.Elements().Count()), new XAttribute("failures", failures));
 if (args.Length == 1)
 {

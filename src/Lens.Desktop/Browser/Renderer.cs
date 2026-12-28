@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Lens.Desktop.Browser;
 
-internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false, bool Transient = false);
+internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false,
+    bool Transient = false, ErrorKind FailureKind = ErrorKind.None);
 
-internal sealed class Renderer(string folder) : IDisposable
+internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null) : IDisposable
 {
     CoreWebView2Environment? active;
     Task<CoreWebView2Environment>? creating;
@@ -30,12 +32,32 @@ internal sealed class Renderer(string folder) : IDisposable
         active = environment;
         return environment;
     }
-    void BrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e)
+    void ResetEnvironment()
     {
-        if (e.BrowserProcessExitKind != CoreWebView2BrowserProcessExitKind.Failed || active == null || active != sender)
+        if (active == null)
             return;
         active.BrowserProcessExited -= BrowserExited;
         active = null;
+    }
+    void BrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e)
+    {
+        if (active == null || active != sender)
+            return;
+        diagnostics?.Record("browser", e.BrowserProcessExitKind == CoreWebView2BrowserProcessExitKind.Failed ? "browser_failed" : "browser_exited");
+        ResetEnvironment();
+    }
+    async Task StartSurface(RenderSurface surface, CancellationToken cancellation)
+    {
+        try
+        {
+            await surface.Start(await EnvironmentAsync().WaitAsync(cancellation));
+        }
+        catch (COMException)
+        {
+            diagnostics?.Record("browser", "controller_retry");
+            ResetEnvironment();
+            await surface.Start(await EnvironmentAsync().WaitAsync(cancellation));
+        }
     }
     readonly SemaphoreSlim capacity = new(2, 2);
     readonly HashSet<RenderSurface> running = [];
@@ -53,14 +75,15 @@ internal sealed class Renderer(string folder) : IDisposable
             return [];
         var first = waiting.Values.First();
         var results = new List<Refresh>();
-        var details = new Dictionary<Guid, string>();
+        var details = new Dictionary<Guid, (string Error, ErrorKind Kind)>();
         // One document and viewport per batch. Share only exact targets, never a projected row or rule.
         var groups = waiting.Values.GroupBy(w => JsonSerializer.Serialize(w.Target, Wire.Json))
             .Select(g => g.ToArray()).ToArray();
-        void Finish(Widget w, Snapshot? sample, string error = "", bool ambiguous = false, bool transient = false)
+        void Finish(Widget w, Snapshot? sample, string error = "", bool ambiguous = false,
+            bool transient = false, ErrorKind kind = ErrorKind.None)
         {
             if (waiting.Remove(w.Id) && Needed(w))
-                results.Add(new(w.Id, sample, error, ambiguous, transient));
+                results.Add(new(w.Id, sample, error, ambiguous, transient, kind));
         }
         bool acquired = false;
         RenderSurface? surface = null;
@@ -73,7 +96,7 @@ internal sealed class Renderer(string folder) : IDisposable
             surface = new RenderSurface();
             running.Add(surface);
             PeakSurfaces = Math.Max(PeakSurfaces, running.Count);
-            await surface.Start(await EnvironmentAsync().WaitAsync(cancellation));
+            await StartSurface(surface, cancellation);
             if (!waiting.Values.Any(Needed))
                 return [];
             Navigations++;
@@ -87,9 +110,13 @@ internal sealed class Renderer(string folder) : IDisposable
                 if (surface.Failed)
                     throw new LensException("브라우저가 중단됐습니다. 다시 갱신하세요.");
                 if (!Wire.SamePage(first.Url, surface.Page.Source))
+                {
+                    if (RenderSurface.LooksLikeAuthUrl(first.Url, surface.Page.Source))
+                        throw new AuthRequiredException("로그인이 필요합니다. 원본에서 로그인한 뒤 다시 확인하세요.");
                     throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
+                }
                 if ((await tools.Eval("Array.from(document.querySelectorAll('input[type=password]')).some(x=>x.getClientRects().length>0)")).GetBoolean())
-                    throw new LensException("로그인이 필요합니다. 원본에서 확인하세요.");
+                    throw new AuthRequiredException("로그인이 필요합니다. 원본에서 확인하세요.");
                 foreach (var group in groups)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -106,9 +133,10 @@ internal sealed class Renderer(string folder) : IDisposable
                         foreach (var item in activeGroup)
                         {
                             if (pick.Error == "ambiguous")
-                                Finish(item, null, "같은 조건의 항목이 여러 개입니다. 영역을 다시 선택하세요.", ambiguous: true);
+                                Finish(item, null, "같은 조건의 항목이 여러 개입니다. 영역을 다시 선택하세요.",
+                                    ambiguous: true, kind: ErrorKind.TargetAmbiguous);
                             else
-                                details[item.Id] = Explain(pick.Error);
+                                details[item.Id] = (Explain(pick.Error), pick.Error == "schema" ? ErrorKind.SchemaChanged : ErrorKind.TargetMissing);
                         }
                         return false;
                     }
@@ -117,7 +145,9 @@ internal sealed class Renderer(string folder) : IDisposable
                         continue;
                     var eligible = activeGroup.Where(w => Comparison.Compatible(w, a.Reading!)).ToArray();
                     foreach (var w in activeGroup)
-                        details[w.Id] = eligible.Contains(w) ? "선택한 내용이 계속 바뀝니다. 범위를 조정해 보세요." : Explain("schema");
+                        details[w.Id] = eligible.Contains(w)
+                            ? ("선택한 내용이 계속 바뀝니다. 범위를 조정해 보세요.", ErrorKind.TargetMissing)
+                            : (Explain("schema"), ErrorKind.SchemaChanged);
                     if (eligible.Length == 0)
                         continue;
                     await Task.Delay(120, cancellation);
@@ -139,14 +169,24 @@ internal sealed class Renderer(string folder) : IDisposable
                     await Task.Delay(400, cancellation);
             }
             foreach (var w in waiting.Values.ToArray())
-                Finish(w, null, details.GetValueOrDefault(w.Id) ?? Explain(null));
+            {
+                var detail = details.TryGetValue(w.Id, out var info) ? info : (Explain(null), ErrorKind.TargetMissing);
+                diagnostics?.Record("refresh", detail.Item2.ToString());
+                Finish(w, null, detail.Item1, kind: detail.Item2);
+            }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return []; }
         catch (Exception ex)
         {
+            var failed = surface?.Failed == true;
+            var transient = !failed && ex is NetworkFailure or TimeoutException;
+            var kind = failed ? ErrorKind.BrowserFailed :
+                ex is AuthRequiredException ? ErrorKind.AuthRequired :
+                transient ? ErrorKind.Network : ErrorKind.TargetMissing;
+            diagnostics?.Record("refresh", kind.ToString());
             foreach (var w in waiting.Values.ToArray())
-                Finish(w, null, surface?.Failed == true ? "브라우저가 중단됐습니다. 다시 갱신하세요." : Error(ex),
-                    transient: surface?.Failed != true && ex is NetworkFailure or TimeoutException);
+                Finish(w, null, failed ? "브라우저가 중단됐습니다. 다시 갱신하세요." : Error(ex),
+                    transient: transient, kind: kind);
         }
         finally
         {
@@ -172,7 +212,7 @@ internal sealed class Renderer(string folder) : IDisposable
 
     public static string Error(Exception ex) => ex switch
     {
-        LensException or NetworkFailure => ex.Message,
+        LensException or NetworkFailure or AuthRequiredException => ex.Message,
         WebView2RuntimeNotFoundException => "Microsoft Edge WebView2 Runtime이 필요합니다.",
         TimeoutException => "갱신 시간이 초과됐습니다. 다시 시도하세요.",
         _ => "페이지를 읽지 못했습니다. 원본을 확인하세요."

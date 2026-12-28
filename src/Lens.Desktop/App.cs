@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Lens.Desktop.Views;
 using System.Windows.Threading;
@@ -24,7 +25,13 @@ internal sealed class App : Application
         try
         {
             Ui.Initialize();
-            using var shell = new Shell(LocalProtection.DataPath);
+            using var shell = OpenShell(LocalProtection.DataPath);
+            EventHandler<UnobservedTaskExceptionEventArgs> unobserved = (_, e) =>
+            {
+                e.SetObserved();
+                shell.Space.Diagnostics.Record("task", e.Exception.InnerException?.GetType().Name ?? e.Exception.GetType().Name);
+            };
+            TaskScheduler.UnobservedTaskException += unobserved;
             var wake = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => app.Dispatcher.BeginInvoke(shell.Manage), null, -1, false);
             var pickup = ThreadPool.RegisterWaitForSingleObject(inbox, (_, _) => app.Dispatcher.BeginInvoke(shell.ProcessInbox), null, -1, false);
             app.Startup += (_, _) => shell.Launch(args.Contains("--tray") || importing);
@@ -34,13 +41,26 @@ internal sealed class App : Application
                 if (e.Exception is IOException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
                 {
                     e.Handled = true;
+                    shell.Space.Diagnostics.Record("ui", e.Exception.GetType().Name);
                     Ui.Warn(null, "변경을 저장하지 못했습니다. 디스크 여유 공간과 파일 권한을 확인하세요.");
                 }
+                else if (e.Exception is COMException)
+                {
+                    e.Handled = true;
+                    shell.Space.Diagnostics.Record("ui", "COMException");
+                }
             };
-            int result = app.Run();
-            wake.Unregister(null);
-            pickup.Unregister(null);
-            return result;
+            try
+            {
+                int result = app.Run();
+                return result;
+            }
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= unobserved;
+                wake.Unregister(null);
+                pickup.Unregister(null);
+            }
         }
         catch (Exception err)
         {
@@ -51,5 +71,36 @@ internal sealed class App : Application
             return 1;
         }
         finally { guard.ReleaseMutex(); }
+    }
+
+    static Shell OpenShell(string folder)
+    {
+        try
+        {
+            return new Shell(folder);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException)
+        {
+            var latest = new RecoveryFiles(folder).Latest();
+            if (latest == null)
+                throw;
+            var answer = MessageBox.Show(
+                "저장소 파일을 열 수 없습니다. 최근 자동 백업에서 설정과 위젯을 복구할까요?\n기존 파일은 별도 사본으로 보존됩니다.",
+                "lens", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.Yes);
+            if (answer != MessageBoxResult.Yes)
+                throw;
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                var db = Path.Combine(folder, "board.sqlite" + suffix);
+                if (File.Exists(db))
+                    File.Move(db, Path.Combine(folder, $"board.sqlite.corrupt-{stamp}{suffix}"));
+            }
+            var shell = new Shell(folder);
+            var backup = shell.Space.Store.PreviewBackup(File.ReadAllBytes(latest));
+            shell.Space.Restore(backup);
+            shell.Space.Diagnostics.Record("recovery", "db_recovered");
+            return shell;
+        }
     }
 }

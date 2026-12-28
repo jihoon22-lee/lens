@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 using Microsoft.Win32;
@@ -60,12 +62,34 @@ internal static class Windows
             SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x13);
         SetWindowPos(hwnd, top ? -1 : peek ? 0 : 1, 0, 0, 0, 0, 0x13);
     }
-    public static Position Measure(nint hwnd, Position p)
+    public static string MonitorSignature() =>
+        MonitorSignature(Forms.Screen.AllScreens.Select(s => (s.Bounds, s.WorkingArea)));
+
+    internal static string MonitorSignature(IEnumerable<(System.Drawing.Rectangle Bounds, System.Drawing.Rectangle Work)> screens)
+    {
+        var parts = screens
+            .OrderBy(s => s.Bounds.X).ThenBy(s => s.Bounds.Y)
+            .ThenBy(s => s.Bounds.Width).ThenBy(s => s.Bounds.Height)
+            .Select(s => $"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width}x{s.Bounds.Height}/{s.Work.X},{s.Work.Y},{s.Work.Width}x{s.Work.Height}");
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('|', parts)));
+        return Convert.ToHexString(hash)[..16];
+    }
+
+    public static void ApplyDpiChange(nint hwnd, nint lParam)
+    {
+        if (lParam == 0)
+            return;
+        var suggested = Marshal.PtrToStructure<Bounds>(lParam);
+        if (suggested.Width >= 100 && suggested.Height >= 60)
+            SetWindowPos(hwnd, 0, suggested.Left, suggested.Top, suggested.Width, suggested.Height, 0x14);
+    }
+
+    public static Position Measure(nint hwnd, Position p, string? topology = null)
     {
         var r = Rect(hwnd);
         if (r.Width < 100 || r.Height < 60 || r.Left < -30000)
             return p;
-        return p with
+        var measured = p with
         {
             Placed = true,
             X = r.Left,
@@ -74,11 +98,13 @@ internal static class Windows
             Height = r.Height,
             Dpi = Math.Max(48, GetDpiForWindow(hwnd))
         };
+        return string.IsNullOrEmpty(topology) ? measured : measured.RememberTopology(topology);
     }
 
-    public static void Move(nint hwnd, Position p, int offset = 0)
+    public static void Move(nint hwnd, Position p, int offset = 0, string? topology = null)
     {
-        var monitor = (p.Placed ? Forms.Screen.FromRectangle(new(p.X, p.Y, p.Width, p.Height)) : Forms.Screen.PrimaryScreen)
+        var effective = topology != null ? p.ForTopology(topology) : p;
+        var monitor = (effective.Placed ? Forms.Screen.FromRectangle(new(effective.X, effective.Y, effective.Width, effective.Height)) : Forms.Screen.PrimaryScreen)
             ?? Forms.Screen.AllScreens[0];
         var work = monitor.WorkingArea;
         if (Forms.Screen.FromHandle(hwnd).DeviceName != monitor.DeviceName)
@@ -87,7 +113,7 @@ internal static class Windows
             // Move first so that restoring a saved size uses the destination DPI.
             SetWindowPos(hwnd, 0, work.Left, work.Top, 0, 0, 0x15);
         }
-        var target = Placement(p, work, GetDpiForWindow(hwnd), offset);
+        var target = Placement(effective, work, GetDpiForWindow(hwnd), offset);
         SetWindowPos(hwnd, 0, target.X, target.Y, target.Width, target.Height, 0x14);
     }
 
