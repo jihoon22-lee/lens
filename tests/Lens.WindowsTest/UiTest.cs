@@ -173,6 +173,16 @@ internal static class UiTest
         space.RenameGroup(meeting.Group, "열람실");
         if (space.Find(meeting.Id)?.Group != "열람실")
             throw new Exception("group rename failed");
+        if (space.WidgetImage(meeting.Id) is not { Length: > 24 })
+            throw new Exception("lazy widget image load failed");
+        var dupId = space.Duplicate(meeting);
+        if (space.WidgetImage(dupId) is not { Length: > 24 })
+            throw new Exception("duplicated widget image missing");
+        space.Delete(dupId);
+        space.Purge(dupId);
+        space.UpdateLayoutsBatch([(meeting.Id, meeting.Layout with { X = 123 })]);
+        if (space.Find(meeting.Id)?.Layout.X != 123)
+            throw new Exception("batch layout update failed");
         space.Mute(meeting.Id, TimeSpan.FromHours(1));
         if (space.Last(meeting.Id).MutedUntil == null)
             throw new Exception("widget mute failed");

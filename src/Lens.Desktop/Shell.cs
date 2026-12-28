@@ -184,6 +184,7 @@ internal sealed class Shell : IDisposable
     {
         hidden = false;
         peeking = false;
+        var batch = new List<(Guid Id, Position Position)>();
         int i = 0;
         foreach (var w in Space.Widgets.ToArray())
         {
@@ -203,10 +204,13 @@ internal sealed class Shell : IDisposable
                 Top = false,
                 MonitorLayouts = null
             };
-            Space.Layout(w.Id, p);
-            windows[w.Id].Relocate(temporary: false);
+            batch.Add((w.Id, p));
             i++;
         }
+        Space.UpdateLayoutsBatch(batch);
+        foreach (var (id, _) in batch)
+            if (windows.TryGetValue(id, out var win))
+                win.Relocate(temporary: false);
     }
 
     public void ArrangeWidgets(bool grid, string? groupOnly = null)
@@ -224,10 +228,10 @@ internal sealed class Shell : IDisposable
             ? LayoutPresets.ArrangeGrid(targets, screen.WorkingArea, dpi)
             : LayoutPresets.ArrangeSidebar(targets, screen.WorkingArea, dpi);
         var topology = Win.MonitorSignature();
-        foreach (var (id, pos) in plan)
+        var batch = plan.Select(pair => (pair.Key, pair.Value.RememberTopology(topology))).ToArray();
+        Space.UpdateLayoutsBatch(batch);
+        foreach (var (id, _) in batch)
         {
-            var remembered = pos.RememberTopology(topology);
-            Space.Layout(id, remembered);
             if (windows.TryGetValue(id, out var win))
             {
                 win.Reveal(true, true);
@@ -246,6 +250,7 @@ internal sealed class Shell : IDisposable
         peeking = false;
         var map = preset.Items.ToDictionary(i => i.WidgetId);
         var topology = Win.MonitorSignature();
+        var batch = new List<(Guid Id, Position Position)>();
         foreach (var w in Space.Widgets.ToArray())
         {
             if (!map.TryGetValue(w.Id, out var p))
@@ -262,8 +267,12 @@ internal sealed class Shell : IDisposable
                 Top = p.Top,
                 Opacity = p.Opacity
             }).RememberTopology(topology);
-            Space.Layout(w.Id, next);
-            if (windows.TryGetValue(w.Id, out var win))
+            batch.Add((w.Id, next));
+        }
+        Space.UpdateLayoutsBatch(batch);
+        foreach (var (id, next) in batch)
+        {
+            if (windows.TryGetValue(id, out var win))
             {
                 win.Reveal(!next.Hidden, !next.Hidden);
                 if (!next.Hidden)

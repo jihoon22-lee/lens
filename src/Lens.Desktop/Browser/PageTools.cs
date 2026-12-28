@@ -14,13 +14,28 @@ internal sealed record PickResult(Anchor? Anchor, Reading? Reading, string? Erro
 /// Keep scripts in an isolated JS realm. The page never receives a host object.
 internal sealed class PageTools(CoreWebView2 browser)
 {
+    public const string WorldName = "lens.widgets.v1";
     private int world;
+    private bool scriptLoaded;
+    public int CdpCalls { get; private set; }
+    public bool FallbackInjected { get; private set; }
     static readonly Lazy<string> code = new(() =>
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("lens-picker.js")!;
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     });
+    public static async Task<bool> Preload(CoreWebView2 page)
+    {
+        try
+        {
+            var args = JsonSerializer.Serialize(new { source = code.Value, worldName = WorldName });
+            await page.CallDevToolsProtocolMethodAsync("Page.addScriptToEvaluateOnNewDocument", args)
+                .WaitAsync(TimeSpan.FromSeconds(4));
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
     public static void Configure(CoreWebView2 page, bool interactive)
     {
         page.Settings.AreHostObjectsAllowed = false;
@@ -54,12 +69,13 @@ internal sealed class PageTools(CoreWebView2 browser)
     }
     async Task<JsonElement> Call(string method, object args)
     {
+        CdpCalls++;
         var text = await browser.CallDevToolsProtocolMethodAsync(method, JsonSerializer.Serialize(args))
             .WaitAsync(TimeSpan.FromSeconds(8));
         using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 128 });
         return doc.RootElement.Clone();
     }
-    public async Task Attach()
+    public async Task Attach(bool preloaded = false)
     {
         var tree = await Call("Page.getFrameTree", new
         {
@@ -68,12 +84,18 @@ internal sealed class PageTools(CoreWebView2 browser)
         var realm = await Call("Page.createIsolatedWorld", new
         {
             frameId,
-            worldName = "lens.widgets.v1"
+            worldName = WorldName
         });
         world = realm.GetProperty("executionContextId").GetInt32();
+        if (preloaded)
+        {
+            scriptLoaded = false;
+            return;
+        }
         await Eval(code.Value + "\n;true");
+        scriptLoaded = true;
     }
-    public async Task<JsonElement> Eval(string expression)
+    async Task<(bool Ok, JsonElement Value)> TryEval(string expression)
     {
         var root = await Call("Runtime.evaluate", new
         {
@@ -84,6 +106,13 @@ internal sealed class PageTools(CoreWebView2 browser)
         });
         if (root.TryGetProperty("exceptionDetails", out _) ||
             !root.GetProperty("result").TryGetProperty("value", out var value))
+            return (false, default);
+        return (true, value);
+    }
+    public async Task<JsonElement> Eval(string expression)
+    {
+        var (ok, value) = await TryEval(expression);
+        if (!ok)
             throw new LensException("페이지가 바뀌었습니다. 다시 시도하세요.");
         return value;
     }
@@ -92,10 +121,22 @@ internal sealed class PageTools(CoreWebView2 browser)
         var raw = await Eval("LensPick.take()");
         return raw.ValueKind == JsonValueKind.Null ? null : raw.Deserialize<PickResult>(Wire.Json);
     }
-    public async Task<PickResult> Locate(Anchor a, bool focus = false)
+    public async Task<PickResult> Locate(Anchor a, bool focus = false, bool checkAuth = false)
     {
         var data = JsonSerializer.Serialize(a, Wire.Json);
-        var raw = await Eval("LensPick.resolve(" + data + "," + (focus ? "true" : "false") + ",true)");
+        var expr = "LensPick.resolve(" + data + "," + (focus ? "true" : "false") + ",true," + (checkAuth ? "true" : "false") + ")";
+        var (ok, raw) = await TryEval(expr);
+        if (!ok && !scriptLoaded)
+        {
+            await Eval(code.Value + "\n;true");
+            scriptLoaded = true;
+            FallbackInjected = true;
+            raw = await Eval(expr);
+        }
+        else if (!ok)
+            throw new LensException("페이지가 바뀌었습니다. 다시 시도하세요.");
+        else
+            scriptLoaded = true;
         return raw.Deserialize<PickResult>(Wire.Json) ?? new(null, null, "missing");
     }
     public static async Task<byte[]> Capture(CoreWebView2 page, Clip area)

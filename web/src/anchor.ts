@@ -53,6 +53,12 @@ function painted(el: Element) {
 export function visible(el: Element) {
   return painted(el) && !el.closest('[hidden],[aria-hidden=true]')
 }
+export function hasPasswordField() {
+  for (const el of document.querySelectorAll('input[type=password]')) {
+    if (el.getClientRects().length > 0 && visible(el)) return true
+  }
+  return false
+}
 export function eligible(el: Element | null): el is Element {
   return !!el && !el.closest(forbidden) && el !== document.documentElement && visible(el)
 }

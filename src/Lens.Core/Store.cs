@@ -14,24 +14,29 @@ public sealed record Backup(int Version, Options Options, Widget[] Widgets);
 public sealed record RestorePreview(Backup Backup, string[] Added, string[] Changed, string[] ReplacedTargets, int Unchanged);
 public sealed class Store : IDisposable
 {
+    readonly string? dbPath;
     readonly SqliteConnection db;
     readonly IProtection protect;
     readonly HashSet<(Type Kind, string Key)> unreadable = [];
+    readonly Dictionary<Guid, string> blobHashes = [];
     (long Revision, Guid? Id, IReadOnlyList<History> Items)? historyCache;
     int writeCount;
+    public int BlobsWritten { get; private set; }
+    public int BlobsReused { get; private set; }
     public int UnreadableCount => unreadable.Count;
     public bool SettingsDamaged => unreadable.Contains((typeof(Options), "1"));
     public bool SampleDamaged(Guid id) => unreadable.Contains((typeof(Observation), id.ToString("N")));
 
     public Store(string path, IProtection protection)
     {
+        dbPath = path == ":memory:" ? null : path;
         protect = protection;
         db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 2 }.ToString());
         db.Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(cmd.ExecuteScalar());
-        if (version > 1)
+        if (version > 2)
         {
             db.Dispose();
             throw new InvalidDataException("새 버전의 lens에서 만든 데이터입니다.");
@@ -44,18 +49,45 @@ public sealed class Store : IDisposable
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS widgets (id TEXT PRIMARY KEY, config BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS samples (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS sample_blobs (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, hash TEXT NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS widget_history ON history(id,seq DESC);
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
+        if (version == 1)
+            Write("PRAGMA user_version=2", null);
+        using var blobs = db.CreateCommand();
+        blobs.CommandText = "SELECT id, hash FROM sample_blobs";
+        using var reader = blobs.ExecuteReader();
+        while (reader.Read())
+            if (Guid.TryParseExact(reader.GetString(0), "N", out var bid))
+                blobHashes[bid] = reader.GetString(1);
     }
 
     public bool NeedsUpgrade { get; private set; }
     public void MarkUpgraded()
     {
-        Write("PRAGMA user_version=1", null);
+        Write("PRAGMA user_version=2", null);
         NeedsUpgrade = false;
+    }
+
+    public long DatabaseBytes()
+    {
+        if (string.IsNullOrEmpty(dbPath))
+            return 0;
+        long total = 0;
+        foreach (var file in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" })
+        {
+            try
+            {
+                if (File.Exists(file))
+                    total += new FileInfo(file).Length;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return total;
     }
 
     byte[] Encode<T>(T value) => protect.Seal(JsonSerializer.SerializeToUtf8Bytes(value, Wire.Json));
@@ -108,7 +140,7 @@ public sealed class Store : IDisposable
                 if (o.Error == null || !Enum.IsDefined(o.FailureKind) || o.Added == null || o.Added.Any(k => k == null) || o.Trend is not { Length: <= 40 } ||
                     o.NetworkFailures is < 0 or > 3 || o.Attempted > DateTimeOffset.MaxValue.AddDays(-1) ||
                     o.Pending is { } progress && (progress.Rule == null || progress.NewKeys == null || progress.Hits is < 1 or > 10) ||
-                    o.Last is { } sample && (sample.Reading?.Valid() != true || sample.Image == null || sample.Fingerprint == null || sample.Preview == null))
+                    o.Last is { } sample && (sample.Reading?.Valid() != true || sample.Image == null || sample.ImageHash == null || sample.Fingerprint == null || sample.Preview == null))
                     throw new InvalidDataException();
                 break;
             case History h:
@@ -144,12 +176,49 @@ public sealed class Store : IDisposable
     }
 
     public IEnumerable<Widget> Widgets() => Read<Widget>("SELECT config,id FROM widgets ORDER BY rowid");
-    public Observation Last(Guid id)
+    public Observation Last(Guid id) => Last(id, includeImage: true);
+    public Observation Last(Guid id, bool includeImage)
     {
         var state = Read<Observation>("SELECT data,id FROM samples WHERE id=$id", id).SingleOrDefault();
-        return state ?? (SampleDamaged(id)
-            ? new() { Error = "저장한 값을 읽을 수 없습니다. 원본을 확인하고 다시 갱신하세요.", FailureKind = ErrorKind.Storage }
-            : new());
+        if (state == null)
+            return SampleDamaged(id)
+                ? new() { Error = "저장한 값을 읽을 수 없습니다. 원본을 확인하고 다시 갱신하세요.", FailureKind = ErrorKind.Storage }
+                : new();
+        if (state.Last is not { } snap)
+            return state;
+        if (includeImage)
+        {
+            if (snap.Image.Length == 0 && !string.IsNullOrEmpty(snap.ImageHash) && LoadImage(id) is { Length: > 0 } loaded)
+                return state with { Last = snap with { Image = loaded } };
+            return state;
+        }
+        return snap.Image.Length > 0 ? state with { Last = snap.WithoutImage() } : state;
+    }
+    public byte[]? LoadImage(Guid id)
+    {
+        using (var cmd = Command("SELECT data FROM sample_blobs WHERE id=$id", null, id, null))
+        {
+            if (cmd.ExecuteScalar() is byte[] raw)
+            {
+                try
+                {
+                    var opened = protect.Open(raw);
+                    unreadable.Remove((typeof(Snapshot), id.ToString("N")));
+                    return opened;
+                }
+                catch (Exception ex) when (BadData(ex))
+                {
+                    unreadable.Add((typeof(Snapshot), id.ToString("N")));
+                    return null;
+                }
+            }
+        }
+        return LoadLegacyInlineImage(id);
+    }
+    byte[]? LoadLegacyInlineImage(Guid id)
+    {
+        var legacy = Read<Observation>("SELECT data,id FROM samples WHERE id=$id", id).SingleOrDefault()?.Last?.Image;
+        return legacy is { Length: > 0 } ? legacy : null;
     }
     public Options Settings() => Read<Options>("SELECT data,CAST(id AS TEXT) FROM settings").SingleOrDefault() ?? new();
     public long HistoryRevision { get; private set; }
@@ -180,12 +249,96 @@ public sealed class Store : IDisposable
         w.Check();
         Write("INSERT INTO widgets VALUES($id,$data) ON CONFLICT(id) DO UPDATE SET config=excluded.config", tx, w.Id, Encode(w));
     }
+    void WriteBlob(SqliteTransaction tx, Guid id, string hash, byte[] data)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT OR REPLACE INTO sample_blobs VALUES($id,$hash,$data)";
+        cmd.Parameters.AddWithValue("$id", id.ToString("N"));
+        cmd.Parameters.AddWithValue("$hash", hash);
+        cmd.Parameters.AddWithValue("$data", data);
+        cmd.ExecuteNonQuery();
+    }
+
+    (byte[] Sample, byte[]? SealedBlob, string? BlobHash, bool ClearBlob) PrepareObservation(Observation obs, string? existingHash, byte[]? fallbackImage = null)
+    {
+        byte[]? sealedBlob = null;
+        string? blobHash = null;
+        bool clearBlob = false;
+        if (obs.Last is { } snap)
+        {
+            var image = snap.Image.Length > 0 ? snap.Image : (string.IsNullOrEmpty(existingHash) ? fallbackImage : null);
+            var hash = image is { Length: > 0 } ? (string.IsNullOrEmpty(snap.ImageHash) ? Snapshot.ComputeHash(image) : snap.ImageHash) : snap.EffectiveHash();
+            if (image is { Length: > 0 })
+            {
+                if (hash.Length > 0 && hash == existingHash)
+                    blobHash = hash;
+                else
+                {
+                    sealedBlob = protect.Seal(image);
+                    blobHash = hash;
+                }
+                obs = obs with { Last = snap with { Image = [], ImageHash = hash } };
+            }
+            else if (hash.Length > 0)
+            {
+                blobHash = hash;
+            }
+        }
+        else
+            clearBlob = true;
+        return (Encode(obs), sealedBlob, blobHash, clearBlob);
+    }
+
+    void ApplyBlobState(Guid id, byte[]? sealedBlob, string? blobHash, bool clearBlob)
+    {
+        if (clearBlob)
+            blobHashes.Remove(id);
+        else if (sealedBlob != null && blobHash != null)
+        {
+            blobHashes[id] = blobHash;
+            BlobsWritten++;
+        }
+        else if (blobHash != null)
+            BlobsReused++;
+    }
+
+    public void SaveBatch(IEnumerable<Widget> widgets, Options? options = null)
+    {
+        var list = widgets.ToArray();
+        if (list.Length == 0 && options == null)
+            return;
+        using var tx = db.BeginTransaction();
+        foreach (var w in list)
+            SaveConfig(w, tx);
+        if (options != null)
+            WriteOptions(options, tx);
+        tx.Commit();
+        if (options != null)
+            unreadable.Remove((typeof(Options), "1"));
+    }
+
     public void Save(Widget widget, Observation? sample = null, History? change = null, DateTimeOffset? confirmSince = null)
     {
+        (byte[] Sample, byte[]? SealedBlob, string? BlobHash, bool ClearBlob)? prepared = null;
+        if (sample != null)
+        {
+            var existingHash = blobHashes.GetValueOrDefault(widget.Id);
+            byte[]? fallback = sample.Last is { Image.Length: 0 } s && !string.IsNullOrEmpty(s.ImageHash) && string.IsNullOrEmpty(existingHash)
+                ? LoadLegacyInlineImage(widget.Id)
+                : null;
+            prepared = PrepareObservation(sample, existingHash, fallback);
+        }
         using var tx = db.BeginTransaction();
         SaveConfig(widget, tx);
-        if (sample != null)
-            Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, widget.Id, Encode(sample));
+        if (prepared is { } p)
+        {
+            Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, widget.Id, p.Sample);
+            if (p.ClearBlob)
+                Write("DELETE FROM sample_blobs WHERE id=$id", tx, widget.Id);
+            else if (p.SealedBlob != null && p.BlobHash != null)
+                WriteBlob(tx, widget.Id, p.BlobHash, p.SealedBlob);
+        }
         if (change != null)
         {
             if (change.WidgetId != widget.Id)
@@ -195,8 +348,11 @@ public sealed class Store : IDisposable
         if (confirmSince.HasValue && sample?.LastAlert is { } stamp)
             Confirm(tx, widget.Id, confirmSince.Value, stamp);
         tx.Commit();
-        if (sample != null)
+        if (prepared is { } done)
+        {
             unreadable.Remove((typeof(Observation), widget.Id.ToString("N")));
+            ApplyBlobState(widget.Id, done.SealedBlob, done.BlobHash, done.ClearBlob);
+        }
         if (change != null || confirmSince.HasValue)
             HistoryRevision++;
     }
@@ -228,12 +384,22 @@ public sealed class Store : IDisposable
     {
         if (updates.Count == 0)
             return [];
+        var knownHashes = updates.Keys.ToDictionary(id => id, id => blobHashes.GetValueOrDefault(id));
+        var legacyImages = new Dictionary<Guid, byte[]>();
+        foreach (var (id, update) in updates)
+        {
+            if (update.Observation.Last is { Image.Length: 0 } s && !string.IsNullOrEmpty(s.ImageHash) &&
+                string.IsNullOrEmpty(knownHashes[id]) && LoadLegacyInlineImage(id) is { Length: > 0 } legacy)
+                legacyImages[id] = legacy;
+        }
         var encoded = await Task.Run(() => updates.Select(pair =>
         {
             var (id, update) = pair;
             if (update.Change != null && update.Change.WidgetId != id)
                 throw new InvalidDataException();
-            return (id, sample: Encode(update.Observation), change: update.Change == null ? null : Encode(update.Change));
+            var prepared = PrepareObservation(update.Observation, knownHashes.GetValueOrDefault(id), legacyImages.GetValueOrDefault(id));
+            return (id, prepared.Sample, prepared.SealedBlob, prepared.BlobHash, prepared.ClearBlob,
+                change: update.Change == null ? null : Encode(update.Change));
         }).ToArray());
         var valid = encoded.Where(item => current(item.id)).ToArray();
         if (valid.Length == 0)
@@ -241,7 +407,11 @@ public sealed class Store : IDisposable
         using var tx = db.BeginTransaction();
         foreach (var item in valid)
         {
-            Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, item.id, item.sample);
+            Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, item.id, item.Sample);
+            if (item.ClearBlob)
+                Write("DELETE FROM sample_blobs WHERE id=$id", tx, item.id);
+            else if (item.SealedBlob != null && item.BlobHash != null)
+                WriteBlob(tx, item.id, item.BlobHash, item.SealedBlob);
             if (item.change != null)
                 Append(tx, item.id, item.change);
             else if (updates[item.id] is { ConfirmSince: { } since, Observation.LastAlert: { } stamp })
@@ -249,14 +419,23 @@ public sealed class Store : IDisposable
         }
         tx.Commit();
         foreach (var item in valid)
+        {
             unreadable.Remove((typeof(Observation), item.id.ToString("N")));
+            ApplyBlobState(item.id, item.SealedBlob, item.BlobHash, item.ClearBlob);
+        }
         if (valid.Any(x => x.change != null || updates[x.id].ConfirmSince != null))
             HistoryRevision++;
         MaybeMaintain(valid.Length);
         return valid.Select(item => item.id).ToArray();
     }
 
-    public void Delete(Guid id) { Write("DELETE FROM widgets WHERE id=$id", null, id); HistoryRevision++; MaybeMaintain(10); }
+    public void Delete(Guid id)
+    {
+        Write("DELETE FROM widgets WHERE id=$id", null, id);
+        blobHashes.Remove(id);
+        HistoryRevision++;
+        MaybeMaintain(10);
+    }
     public void ClearHistory(IEnumerable<Guid> ids)
     {
         using var tx = db.BeginTransaction();
@@ -374,6 +553,7 @@ public sealed class Store : IDisposable
             if (current.TryGetValue(w.Id, out var old) && !SameTarget(old, w))
             {
                 Write("DELETE FROM samples WHERE id=$id", tx, w.Id);
+                Write("DELETE FROM sample_blobs WHERE id=$id", tx, w.Id);
                 reset.Add(w.Id);
             }
             SaveConfig(w, tx);
@@ -382,7 +562,10 @@ public sealed class Store : IDisposable
         historyCache = null;
         unreadable.Remove((typeof(Options), "1"));
         foreach (var id in reset)
+        {
             unreadable.Remove((typeof(Observation), id.ToString("N")));
+            blobHashes.Remove(id);
+        }
         return safe;
     }
     public void Dispose() => db.Dispose();

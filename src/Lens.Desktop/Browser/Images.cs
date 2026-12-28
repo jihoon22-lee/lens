@@ -46,6 +46,9 @@ internal static class Images
         var rgb = new FormatConvertedBitmap(small, PixelFormats.Rgb24, null, 0);
         var pixels = new byte[rgb.PixelWidth * rgb.PixelHeight * 3];
         rgb.CopyPixels(pixels, rgb.PixelWidth * 3, 0);
-        return new Snapshot(reading, bytes, pixels, preview, DateTimeOffset.UtcNow);
+        return new Snapshot(reading, bytes, pixels, preview, DateTimeOffset.UtcNow)
+        {
+            ImageHash = Snapshot.ComputeHash(bytes)
+        };
     }
 }

@@ -17,9 +17,12 @@ internal sealed class Workspace : IDisposable
     Task recoveryTask = Task.CompletedTask;
     public string RecoveryWarning { get; private set; } = "";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
+    const int MaxCachedImages = 16;
     readonly Dictionary<Guid, Widget> widgets = [];
     readonly Dictionary<Guid, Widget> trash = [];
     readonly Dictionary<Guid, Observation> observations = [];
+    readonly Dictionary<Guid, (string Hash, byte[] Bytes)> imageCache = [];
+    readonly LinkedList<Guid> imageLru = [];
     readonly Dictionary<Guid, long> versions = [];
     readonly HashSet<Guid> busy = [];
     readonly Dictionary<Guid, CancellationTokenSource> pending = [];
@@ -46,7 +49,7 @@ internal sealed class Workspace : IDisposable
                 continue;
             }
             widgets.Add(widget.Id, widget);
-            var loaded = Store.Last(widget.Id);
+            var loaded = Store.Last(widget.Id, includeImage: false);
             observations.Add(widget.Id, Paused(widget) ? loaded with { Pending = null } : loaded);
         }
         if (Store.NeedsUpgrade)
@@ -106,6 +109,43 @@ internal sealed class Workspace : IDisposable
     public IEnumerable<Widget> Widgets => widgets.Values;
     public Widget? Find(Guid id) => widgets.GetValueOrDefault(id);
     public Observation Last(Guid id) => observations.GetValueOrDefault(id) ?? new();
+    public byte[]? WidgetImage(Guid id)
+    {
+        var hash = Last(id).Last?.ImageHash ?? "";
+        if (hash.Length == 0)
+            return null;
+        if (imageCache.TryGetValue(id, out var cached) && cached.Hash == hash)
+        {
+            TouchImageLru(id);
+            return cached.Bytes;
+        }
+        var loaded = Store.LoadImage(id);
+        if (loaded == null || loaded.Length == 0)
+        {
+            ReleaseWidgetImage(id);
+            return null;
+        }
+        imageCache[id] = (hash, loaded);
+        TouchImageLru(id);
+        while (imageLru.Count > MaxCachedImages && imageLru.Last is { } oldest)
+        {
+            imageLru.RemoveLast();
+            imageCache.Remove(oldest.Value);
+        }
+        return loaded;
+    }
+    public void ReleaseWidgetImage(Guid id)
+    {
+        if (imageCache.Remove(id))
+            imageLru.Remove(id);
+    }
+    void TouchImageLru(Guid id)
+    {
+        imageLru.Remove(id);
+        imageLru.AddFirst(id);
+    }
+    static Observation StripImage(Observation obs) =>
+        obs.Last is { Image.Length: > 0 } snap ? obs with { Last = snap.WithoutImage() } : obs;
     public bool IsBusy(Guid id) => busy.Contains(id);
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
@@ -167,23 +207,25 @@ internal sealed class Workspace : IDisposable
         newGroup = newGroup.Trim();
         if (oldGroup.Length == 0 || newGroup.Length == 0 || newGroup.Length > 60 || oldGroup == newGroup)
             return;
-        SaveRecovery();
-        foreach (var w in widgets.Values.Where(w => w.Group == oldGroup).ToArray())
-        {
-            var updated = w with { Group = newGroup };
-            Store.Save(updated);
-            widgets[w.Id] = updated;
-            Changed?.Invoke(w.Id);
-        }
+        var changed = widgets.Values.Where(w => w.Group == oldGroup).Select(w => w with { Group = newGroup }).ToArray();
         var paused = Options.PausedGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
         var hidden = Options.HiddenGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
-        if (!paused.SequenceEqual(Options.PausedGroups) || !hidden.SequenceEqual(Options.HiddenGroups))
+        Options? nextOptions = !paused.SequenceEqual(Options.PausedGroups) || !hidden.SequenceEqual(Options.HiddenGroups)
+            ? Options with { PausedGroups = paused, HiddenGroups = hidden }
+            : null;
+        if (changed.Length == 0 && nextOptions == null)
+            return;
+        SaveRecovery();
+        Store.SaveBatch(changed, nextOptions);
+        foreach (var updated in changed)
+            widgets[updated.Id] = updated;
+        if (nextOptions != null)
         {
-            var next = Options with { PausedGroups = paused, HiddenGroups = hidden };
-            Store.Save(next);
-            Options = next;
+            Options = nextOptions;
             SettingsChanged?.Invoke();
         }
+        foreach (var updated in changed)
+            Changed?.Invoke(updated.Id);
     }
     public void SavePreset(string name)
     {
@@ -238,7 +280,12 @@ internal sealed class Workspace : IDisposable
             Invalidate(w.Id);
         widgets[w.Id] = w;
         if (observation != null)
-            observations[w.Id] = observation;
+        {
+            var stripped = StripImage(observation);
+            observations[w.Id] = stripped;
+            if (imageCache.TryGetValue(w.Id, out var cached) && cached.Hash != (stripped.Last?.ImageHash ?? ""))
+                ReleaseWidgetImage(w.Id);
+        }
         if (invalidate)
             PlanNextTick();
         Changed?.Invoke(w.Id);
@@ -270,6 +317,26 @@ internal sealed class Workspace : IDisposable
                 Layout = position
             }, invalidate: false);
     }
+    public void UpdateLayoutsBatch(IEnumerable<(Guid Id, Position Position)> changes)
+    {
+        var updated = new List<Widget>();
+        foreach (var (id, position) in changes)
+            if (Find(id) is { } w && position != w.Layout)
+                updated.Add(w with { Layout = position });
+        if (updated.Count == 0)
+            return;
+        if (!layoutSaved)
+        {
+            SaveRecoveryAsync();
+            layoutSaved = true;
+        }
+        Store.SaveBatch(updated);
+        foreach (var w in updated)
+        {
+            widgets[w.Id] = w;
+            Changed?.Invoke(w.Id);
+        }
+    }
     public IEnumerable<Widget> Trash => trash.Values.OrderByDescending(w => w.RemovedAt);
     public void Delete(Guid id)
     {
@@ -280,6 +347,7 @@ internal sealed class Workspace : IDisposable
         trash.Add(id, removed);
         widgets.Remove(id);
         observations.Remove(id);
+        ReleaseWidgetImage(id);
         Invalidate(id);
         Changed?.Invoke(id);
     }
@@ -288,7 +356,7 @@ internal sealed class Workspace : IDisposable
         if (!trash.TryGetValue(id, out var removed))
             return;
         var restored = removed with { RemovedAt = null };
-        var previous = Store.Last(id) with { Pending = null };
+        var previous = Store.Last(id, includeImage: false) with { Pending = null };
         Store.Save(restored, Store.SampleDamaged(id) ? null : previous);
         trash.Remove(id);
         widgets.Add(id, restored);
@@ -303,6 +371,7 @@ internal sealed class Workspace : IDisposable
             return;
         Store.Delete(id);
         trash.Remove(id);
+        ReleaseWidgetImage(id);
         Changed?.Invoke(id);
     }
     public Guid Duplicate(Widget w)
@@ -319,7 +388,10 @@ internal sealed class Workspace : IDisposable
                 PassThrough = false
             }
         };
-        Set(copy, Last(w.Id) with { Pending = null, LastAlert = null });
+        var sourceObs = Last(w.Id) with { Pending = null, LastAlert = null };
+        if (sourceObs.Last is { Image.Length: 0 } snap && Store.LoadImage(w.Id) is { Length: > 0 } image)
+            sourceObs = sourceObs with { Last = snap with { Image = image } };
+        Set(copy, sourceObs);
         return copy.Id;
     }
     public void Restore(Backup backup)
@@ -337,7 +409,8 @@ internal sealed class Workspace : IDisposable
             Invalidate(w.Id);
             trash.Remove(w.Id);
             widgets[w.Id] = w;
-            observations[w.Id] = Store.Last(w.Id);
+            ReleaseWidgetImage(w.Id);
+            observations[w.Id] = Store.Last(w.Id, includeImage: false);
             Changed?.Invoke(w.Id);
         }
         SettingsChanged?.Invoke();
@@ -511,7 +584,12 @@ internal sealed class Workspace : IDisposable
             }
             var saved = await Store.SaveReadings(updates, Current);
             foreach (var id in saved)
-                observations[id] = updates[id].Observation;
+            {
+                var stripped = StripImage(updates[id].Observation);
+                observations[id] = stripped;
+                if (imageCache.TryGetValue(id, out var cached) && cached.Hash != (stripped.Last?.ImageHash ?? ""))
+                    ReleaseWidgetImage(id);
+            }
             foreach (var id in saved)
                 if (updates[id].Notify && Current(id) && Last(id).Last is { } good)
                     Notify?.Invoke(widgets[id], Comparison.Describe(widgets[id], good.Reading));

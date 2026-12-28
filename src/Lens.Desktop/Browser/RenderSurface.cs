@@ -40,9 +40,11 @@ internal sealed class RenderSurface : IDisposable
     });
     CoreWebView2Controller? controller;
     public bool Failed { get; private set; }
+    public bool ScriptPreloaded { get; private set; }
     public event Action? ProcessLost;
     public CoreWebView2 Page => controller!.CoreWebView2;
     public bool Ready => controller != null && !Failed;
+    public void DisablePreload() => ScriptPreloaded = false;
     public async Task Start(CoreWebView2Environment environment)
     {
         controller = await environment.CreateCoreWebView2ControllerAsync(source.Handle)
@@ -50,6 +52,7 @@ internal sealed class RenderSurface : IDisposable
         controller.Bounds = new Rectangle(0, 0, 1200, 800);
         controller.IsVisible = true;
         PageTools.Configure(Page, false);
+        ScriptPreloaded = await PageTools.Preload(Page);
         Page.ProcessFailed += (_, e) =>
         {
             if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
