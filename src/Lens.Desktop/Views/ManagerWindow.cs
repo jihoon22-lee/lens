@@ -254,11 +254,13 @@ internal sealed class ManagerWindow : Window
             _ => section[2..]
         };
         var add = Btn("위젯 추가", () => shell.Browse(""), "Primary", "\uE710");
+        var addFeed = Tool("\uF093", "JSON · RSS 피드 추가", shell.AddFeed);
         var layoutBtn = Tool("\uF0E2", "배치 · 프리셋", () => { });
         layoutBtn.Click += (_, _) => OpenLayoutMenu(layoutBtn, section.StartsWith("g:") ? section[2..] : null);
         var head = Line(Txt(title, 25, "Ink", true), right: Row(
             layoutBtn.Marg(right: 4),
-            Tool("\uE72C", "모두 갱신", () => _ = Space.RefreshVisible()).Marg(right: 6), add)).Marg(bottom: 18);
+            Tool("\uE72C", "모두 갱신", () => _ = Space.RefreshVisible()).Marg(right: 4),
+            addFeed.Marg(right: 6), add)).Marg(bottom: 18);
         peek = Btn("위젯 모아 보기 / 숨기기", shell.ToggleWidgets, "Quiet");
         peek.Content = PeekLabel();
         peek.ToolTip = shell.ShortcutRegistered ? shell.ShortcutText : "다른 앱에서 단축키를 사용하고 있습니다.";
@@ -305,6 +307,11 @@ internal sealed class ManagerWindow : Window
             var refresh = Btn("그룹 갱신", () => _ = Space.RefreshGroup(group), "Quiet");
             refresh.IsEnabled = !Space.Options.PausedGroups.Contains(group);
             actions.Children.Add(refresh);
+            actions.Children.Add(Btn(Space.Options.DockedGroups.Contains(group) ? "개별 위젯으로 분리" : "보드 창으로 모아 보기", () =>
+            {
+                Space.ToggleGroupDock(group);
+                Redraw(true);
+            }, "Quiet"));
             actions.Children.Add(Btn("그룹 이름 변경", () =>
             {
                 var renamed = LensDialog.Prompt(this, "그룹 이름 변경", "새 그룹 이름을 입력하세요.", group, confirmLabel: "변경");

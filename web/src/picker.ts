@@ -10,6 +10,8 @@ import {
   regionRect,
   inspect,
   hasPasswordField,
+  deepElementFromPoint,
+  composedParent,
 } from './anchor'
 
 type Close = (r: Result | { error: string }) => void
@@ -34,17 +36,17 @@ function createNode<K extends keyof HTMLElementTagNameMap>(tag: K, parent: Node,
   return n
 }
 function target(x: number, y: number) {
-  const e = document.elementFromPoint(x, y)
+  const e = deepElementFromPoint(x, y)
   if (!eligible(e)) return null
   return e.closest('svg') ?? e
 }
 const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max))
 function relativeTo(el: Element, r: Rect) {
   let node = el
-  while (node.parentElement && node !== document.body) {
+  while (composedParent(node) && node !== document.body) {
     const b = node.getBoundingClientRect()
     if (b.left <= r.x && b.right >= r.x + r.width && b.top <= r.y && b.bottom >= r.y + r.height) break
-    node = node.parentElement
+    node = composedParent(node)!
   }
   return node
 }
@@ -149,11 +151,15 @@ export function begin(done?: Close) {
   }
   function resize(up: boolean) {
     if (!pick) return
-    if (up && eligible(pick.parentElement) && pick.parentElement !== document.body) {
+    const upParent = composedParent(pick)
+    if (up && eligible(upParent) && upParent !== document.body) {
       branch.push(pick)
-      select(pick.parentElement)
+      select(upParent)
     } else if (!up) {
-      const e = branch.pop() || Array.from(pick.children).find(eligible)
+      const e =
+        branch.pop() ||
+        Array.from(pick.children).find(eligible) ||
+        (pick.shadowRoot ? Array.from(pick.shadowRoot.children).find(eligible) : undefined)
       if (e) select(e)
     }
   }
@@ -200,7 +206,11 @@ export function begin(done?: Close) {
       if (pick && !area) {
         trail.textContent = ''
         const chain: Element[] = []
-        for (let p: Element | null = pick; p && p !== document.body && chain.length < 3; p = p.parentElement)
+        for (
+          let p: Element | null = pick;
+          p && p !== document.body && chain.length < 3;
+          p = composedParent(p)
+        )
           if (eligible(p)) chain.unshift(p)
         for (const [idx, node] of chain.entries()) {
           if (idx > 0) createNode('i', trail, '›')

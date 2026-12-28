@@ -9,6 +9,7 @@ internal sealed class Workspace : IDisposable
 {
     public readonly Store Store;
     public readonly Renderer Renderer;
+    public readonly FeedFetcher Feeds;
     public readonly RecoveryFiles Recovery;
     public readonly DiagnosticLog Diagnostics = new();
     internal readonly RecoveryCoordinator RecoveryQueue;
@@ -42,6 +43,7 @@ internal sealed class Workspace : IDisposable
         Store = new Store(Path.Combine(folder, "board.sqlite"), new LocalProtection());
         RecoveryQueue = new RecoveryCoordinator((o, w) => Store.Export(o, w), Recovery.Save, Diagnostics);
         Renderer = new Renderer(Path.Combine(folder, "Browser"), Diagnostics);
+        Feeds = new FeedFetcher(Diagnostics);
         Options = Store.Settings();
         lastBatteryPaused = BatteryPaused;
         lastIntervalScale = IntervalScale;
@@ -128,6 +130,34 @@ internal sealed class Workspace : IDisposable
     public bool IsBusy(Guid id) => busy.Contains(id);
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
+    public bool IsDocked(Widget w) => w.Group.Length > 0 && Options.DockedGroups.Contains(w.Group);
+    public void ToggleGroupDock(string group)
+    {
+        if (group.Length == 0)
+            return;
+        var docked = Options.DockedGroups.Contains(group);
+        var updated = docked
+            ? Options.DockedGroups.Where(x => x != group).ToArray()
+            : Options.DockedGroups.Append(group).ToArray();
+        Configure(Options with { DockedGroups = updated });
+        foreach (var w in widgets.Values.Where(w => w.Group == group).ToArray())
+            Changed?.Invoke(w.Id);
+    }
+    public void SaveBoardLayout(string group, SavedRect rect)
+    {
+        if (group.Length == 0 || !rect.Valid())
+            return;
+        var map = Options.BoardLayouts == null
+            ? new Dictionary<string, SavedRect>(StringComparer.Ordinal)
+            : new Dictionary<string, SavedRect>(Options.BoardLayouts, StringComparer.Ordinal);
+        if (map.TryGetValue(group, out var current) && current == rect)
+            return;
+        map[group] = rect;
+        var next = Options with { BoardLayouts = map };
+        Store.Save(next);
+        Options = next;
+        SaveRecoveryAsync();
+    }
     bool IsOnBattery()
     {
         if (BatteryProbe != null)
@@ -215,8 +245,19 @@ internal sealed class Workspace : IDisposable
         var changed = widgets.Values.Where(w => w.Group == oldGroup).Select(w => w with { Group = newGroup }).ToArray();
         var paused = Options.PausedGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
         var hidden = Options.HiddenGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
-        Options? nextOptions = !paused.SequenceEqual(Options.PausedGroups) || !hidden.SequenceEqual(Options.HiddenGroups)
-            ? Options with { PausedGroups = paused, HiddenGroups = hidden }
+        var docked = Options.DockedGroups.Select(g => g == oldGroup ? newGroup : g).Distinct().ToArray();
+        Dictionary<string, SavedRect>? boards = Options.BoardLayouts;
+        bool boardRenamed = false;
+        if (boards != null && boards.TryGetValue(oldGroup, out var savedBoard))
+        {
+            boards = new Dictionary<string, SavedRect>(boards, StringComparer.Ordinal);
+            boards.Remove(oldGroup);
+            boards[newGroup] = savedBoard;
+            boardRenamed = true;
+        }
+        Options? nextOptions = !paused.SequenceEqual(Options.PausedGroups) || !hidden.SequenceEqual(Options.HiddenGroups) ||
+            !docked.SequenceEqual(Options.DockedGroups) || boardRenamed
+            ? Options with { PausedGroups = paused, HiddenGroups = hidden, DockedGroups = docked, BoardLayouts = boards }
             : null;
         if (changed.Length == 0 && nextOptions == null)
             return;
@@ -530,7 +571,72 @@ internal sealed class Workspace : IDisposable
     Task Refresh(IEnumerable<Widget> items)
     {
         var due = items.Where(w => !w.DirectOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
-        return Task.WhenAll(Schedule.Batches(due).Select(batch => RefreshBatch(batch.ToArray())));
+        var webDue = due.Where(w => w.Source == SourceKind.Web);
+        var feedDue = due.Where(w => w.Source != SourceKind.Web);
+        return Task.WhenAll(
+            Schedule.Batches(webDue).Select(batch => RefreshBatch(batch.ToArray()))
+                .Concat(feedDue.Select(RefreshFeed)));
+    }
+    async Task RefreshFeed(Widget w)
+    {
+        using var source = new CancellationTokenSource();
+        var expected = versions.GetValueOrDefault(w.Id);
+        busy.Add(w.Id);
+        pending[w.Id] = source;
+        Changed?.Invoke(w.Id);
+        try
+        {
+            bool Current(Guid id) => !closed && widgets.ContainsKey(id) && expected == versions.GetValueOrDefault(id);
+            var result = await Feeds.RefreshAsync(w, Options.AllowPrivateFeeds, source.Token);
+            if (closed || !Current(w.Id) || source.IsCancellationRequested || Find(w.Id) is not { } latest)
+                return;
+            var completed = DateTimeOffset.UtcNow;
+            var state = Last(w.Id);
+            Assessment assessment;
+            if (result.Sample is { } good)
+            {
+                var observed = Comparison.Observe(latest, state, good, Options);
+                assessment = observed with { Observation = observed.Observation with { Attempted = completed } };
+            }
+            else
+            {
+                assessment = new(state with
+                {
+                    Attempted = completed,
+                    Pending = null,
+                    Error = result.Error,
+                    FailureKind = result.FailureKind,
+                    NetworkFailures = result.Transient ? Math.Min(3, state.NetworkFailures + 1) : 0
+                }, null, false);
+            }
+            var updates = new Dictionary<Guid, Assessment> { [w.Id] = assessment };
+            var saved = await Store.SaveReadings(updates, Current);
+            foreach (var id in saved)
+                observations[id] = StripImage(updates[id].Observation);
+            if (saved.Length > 0 && assessment.Notify && Current(w.Id) && Last(w.Id).Last is { } notified)
+                Notify?.Invoke(widgets[w.Id], Comparison.Describe(widgets[w.Id], notified.Reading));
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            Diagnostics.Record("storage", ex.GetType().Name);
+            if (!closed && widgets.ContainsKey(w.Id) && versions.GetValueOrDefault(w.Id) == expected)
+                observations[w.Id] = Last(w.Id) with
+                {
+                    Attempted = DateTimeOffset.UtcNow,
+                    Error = "마지막 결과를 저장하지 못했습니다.",
+                    FailureKind = ErrorKind.Storage
+                };
+        }
+        finally
+        {
+            pending.Remove(w.Id);
+            busy.Remove(w.Id);
+            if (!closed)
+                Changed?.Invoke(w.Id);
+            if (!closed && retryAfterResume.Remove(w.Id) && Find(w.Id) is { } next && CanSchedule(next))
+                _ = Refresh([next]);
+            PlanNextTick();
+        }
     }
     async Task RefreshBatch(Widget[] batch)
     {
@@ -664,6 +770,7 @@ internal sealed class Workspace : IDisposable
         foreach (var source in pending.Values.Distinct().ToArray())
             source.Cancel();
         RecoveryQueue.Dispose();
+        Feeds.Dispose();
         Renderer.Dispose();
         Store.Dispose();
     }

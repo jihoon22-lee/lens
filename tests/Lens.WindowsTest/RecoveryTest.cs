@@ -15,7 +15,7 @@ internal static class RecoveryTest
 {
     internal enum Page
     {
-        Late, Duplicate, SignIn, HiddenSignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
+        Late, Duplicate, SignIn, HiddenSignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference, JsonFeed, RssFeed
     }
 
     // Only a temporary local page. No connection to the user's site or browser profile.
@@ -68,6 +68,8 @@ internal static class RecoveryTest
                     if (mode == Page.Offline)
                         return;
                     string status = "200 OK", headers = "";
+                    string contentType = "text/html; charset=utf-8";
+                    string payload = "";
                     string html = "<span id='seats'>99</span>";
                     if (request.Contains(" /favicon.ico "))
                         html = "";
@@ -109,9 +111,17 @@ internal static class RecoveryTest
                             case Page.Ready:
                                 html = "<span id='seats'>17</span>";
                                 break;
+                            case Page.JsonFeed:
+                                contentType = "application/json; charset=utf-8";
+                                payload = """{"metrics":{"seats":27}}""";
+                                break;
+                            case Page.RssFeed:
+                                contentType = "application/rss+xml; charset=utf-8";
+                                payload = """<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Local News</title><item><title>Notice 1</title><pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>""";
+                                break;
                         }
-                    byte[] body = Encoding.UTF8.GetBytes("<!doctype html>" + html);
-                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
+                    byte[] body = Encoding.UTF8.GetBytes(payload.Length > 0 ? payload : "<!doctype html>" + html);
+                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{headers}Content-Type: {contentType}\r\nContent-Length: {body.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
                     await stream.WriteAsync(head, limit.Token);
                     await stream.WriteAsync(body, limit.Token);
                 }
@@ -347,6 +357,46 @@ internal static class RecoveryTest
             resumed.OnPowerStatusChanged();
             if (resumed.BatteryPaused || !resumed.Diagnostics.Snapshot().Any(e => e.Category == "power" && e.Code == "ac_power"))
                 throw new Exception("power status change back to AC did not restore scheduling");
+            // Lightweight read-only JSON & RSS feed widgets: blocked on private IP by default, zero WebView2 when enabled.
+            site.Mode = Page.JsonFeed;
+            var navsBeforeFeed = resumed.Renderer.Navigations;
+            var jsonWidget = new Widget
+            {
+                Name = "Local JSON",
+                Url = site.Address,
+                Source = SourceKind.Json,
+                Feed = new FeedSource { Pointer = "/metrics/seats" },
+                Target = new Anchor { Tag = "json", Kind = "value", AutoEligible = true, Attrs = new() { ["id"] = "json-feed" } },
+                Compact = true
+            };
+            resumed.AddOrEdit(jsonWidget);
+            await resumed.RefreshOne(jsonWidget);
+            if (!resumed.Last(jsonWidget.Id).Error.Contains("차단") || resumed.Renderer.Navigations != navsBeforeFeed)
+                throw new Exception("private JSON feed should be blocked by default without starting WebView2");
+            resumed.Configure(resumed.Options with { AllowPrivateFeeds = true });
+            await resumed.RefreshOne(jsonWidget);
+            if (resumed.Last(jsonWidget.Id).Error != "" || resumed.Last(jsonWidget.Id).Last?.Reading.Text != "27" ||
+                resumed.Renderer.Navigations != navsBeforeFeed ||
+                resumed.Store.QueryMetrics(jsonWidget.Id, DateTimeOffset.UtcNow.AddMinutes(-5)).Count != 1)
+                throw new Exception("opt-in private JSON feed refresh or metric recording failed: " + resumed.Last(jsonWidget.Id).Error);
+            site.Mode = Page.RssFeed;
+            var rssWidget = new Widget
+            {
+                Name = "Local RSS",
+                Url = site.Address,
+                Source = SourceKind.Feed,
+                Target = new Anchor { Tag = "feed", Kind = "list", AutoEligible = true, Headers = ["제목", "시각"], Attrs = new() { ["id"] = "rss-feed" } },
+                Compact = true
+            };
+            resumed.AddOrEdit(rssWidget);
+            await resumed.RefreshOne(rssWidget);
+            if (resumed.Last(rssWidget.Id).Error != "" || resumed.Last(rssWidget.Id).Last?.Reading.Rows.FirstOrDefault()?[0] != "Notice 1" ||
+                resumed.Renderer.Navigations != navsBeforeFeed || resumed.Feeds.Refreshes < 3)
+                throw new Exception("RSS feed refresh failed: " + resumed.Last(rssWidget.Id).Error);
+            resumed.Delete(jsonWidget.Id);
+            resumed.Purge(jsonWidget.Id);
+            resumed.Delete(rssWidget.Id);
+            resumed.Purge(rssWidget.Id);
             // Rapid layout edits coalesce through RecoveryCoordinator and flush on Dispose.
             for (int step = 0; step < 5; step++)
                 resumed.Layout(widget.Id, resumed.Find(widget.Id)!.Layout with { X = 100 + step * 10 });

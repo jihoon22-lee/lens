@@ -133,7 +133,7 @@ internal static class UiTest
             await FirstRun.Run(shell);
             FirstRun.Click(board, "로컬 진단");
             await Shot(board, "diagnostics");
-            VerifyGroupsAndTrash(space, first, meeting);
+            VerifyGroupsAndTrash(shell, first, meeting);
             if (space.Recovery.Count is < 1 or > 5)
                 throw new Exception("automatic backup retention");
             foreach (var path in Directory.GetFiles(space.Recovery.DirectoryPath, "*.lensbackup"))
@@ -143,8 +143,9 @@ internal static class UiTest
         }
         finally { await Cleanup(dir); }
     }
-    static void VerifyGroupsAndTrash(Workspace space, Widget first, Widget meeting)
+    static void VerifyGroupsAndTrash(Shell shell, Widget first, Widget meeting)
     {
+        var space = shell.Space;
         space.AddOrEdit(first with { Paused = true });
         space.ToggleGroup(first.Group, true);
         if (space.Next(meeting) != null || !space.Paused(meeting))
@@ -198,6 +199,17 @@ internal static class UiTest
         System.Xml.Linq.XDocument.Parse(silentXml);
         var trendWindow = new TrendWindow(space, first);
         trendWindow.Close();
+        var feedWizard = new FeedWizardWindow(space);
+        feedWizard.Close();
+        space.ToggleGroupDock("열람실");
+        if (!space.IsDocked(space.Find(meeting.Id)!))
+            throw new Exception("group dock toggle failed");
+        var boardWin = new GroupBoardWindow(shell, "열람실");
+        boardWin.RefreshItems();
+        boardWin.Destroy();
+        space.ToggleGroupDock("열람실");
+        if (space.IsDocked(space.Find(meeting.Id)!))
+            throw new Exception("group undock toggle failed");
         var parsed = Lens.Desktop.Platform.ToastNotifier.ParseAction("mute:" + meeting.Id.ToString("N"));
         if (parsed?.Verb != Lens.Desktop.Platform.ToastVerb.MuteHour || parsed.WidgetId != meeting.Id)
             throw new Exception("toast action parse failed");

@@ -192,7 +192,7 @@ internal sealed class WidgetWindow : Window
 
     public void Reveal(bool show, bool peek = false)
     {
-        if (!show || Space.Find(id) is not { } widget || Space.Hidden(widget))
+        if (!show || Space.Find(id) is not { } widget || Space.Hidden(widget) || Space.IsDocked(widget))
         {
             if (IsVisible)
                 Hide();

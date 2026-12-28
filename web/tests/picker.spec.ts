@@ -352,3 +352,49 @@ test('hidden or offscreen password inputs do not trigger auth error while visibl
   const auth = await page.evaluate((a) => window.LensPick.resolve(a, false, true, true), anchor)
   expect(auth).toEqual({ error: 'auth' })
 })
+
+test('select and re-resolve elements inside open Shadow DOM while preserving uniqueness', async ({
+  page,
+}) => {
+  await start(page, '<div id="mount"></div>')
+  await page.evaluate(() => {
+    const mount = document.getElementById('mount')!
+    const cardA = document.createElement('stock-card')
+    cardA.id = 'alpha'
+    const shadowA = cardA.attachShadow({ mode: 'open' })
+    shadowA.innerHTML = '<style>span{display:inline-block;padding:8px}</style><span class="val">42</span>'
+    const cardB = document.createElement('stock-card')
+    cardB.id = 'beta'
+    const shadowB = cardB.attachShadow({ mode: 'open' })
+    shadowB.innerHTML = '<style>span{display:inline-block;padding:8px}</style><span class="val">99</span>'
+    mount.append(cardA, cardB)
+  })
+  const box = await page.evaluate(() => {
+    const r = document.getElementById('alpha')!.shadowRoot!.querySelector('span')!.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })
+  await page.mouse.click(box.x, box.y)
+  const { anchor, reading } = await finish(page)
+  expect(reading.text).toBe('42')
+  expect(anchor.autoEligible).toBe(true)
+  expect(anchor.shadowHosts).toEqual(['stock-card[id=alpha]'])
+
+  await page.evaluate(() => {
+    const mount = document.getElementById('mount')!
+    const alpha = document.getElementById('alpha')!
+    alpha.shadowRoot!.querySelector('span')!.textContent = '58'
+    mount.append(alpha)
+  })
+  expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '58' } })
+
+  // Duplicate element inside the same shadow host must become ambiguous.
+  await page.evaluate(() => {
+    const shadow = document.getElementById('alpha')!.shadowRoot!
+    const dup = document.createElement('span')
+    dup.className = 'val'
+    dup.textContent = '77'
+    shadow.appendChild(dup)
+  })
+  const amb = await page.evaluate((a) => window.LensPick.resolve(a, false, true), anchor)
+  expect(amb).toEqual({ error: 'ambiguous' })
+})

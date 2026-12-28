@@ -48,7 +48,8 @@ public sealed record Anchor
     [JsonIgnore]
     public bool CanRefresh => AutoEligible != false && (Title.Length > 0 || Label.Length > 0 || Scope.Length > 0 ||
         RowKey.Length > 0 && (Column.Length > 0 || Tag == "tr") || Kind == "list" && Headers.Length > 0 ||
-        Tag == "h1" || Attrs.Any(pair => pair.Key is "id" or "data-id" or "data-key" or "data-testid" or "aria-label"
+        Tag == "h1" || ShadowHosts.Any(h => h.Contains('[')) ||
+        Attrs.Any(pair => pair.Key is "id" or "data-id" or "data-key" or "data-testid" or "aria-label"
             && !string.IsNullOrWhiteSpace(pair.Value)));
     public string Tag { get; init; } = "";
     public string Path { get; init; } = "";
@@ -62,6 +63,7 @@ public sealed record Anchor
     public string ParentId { get; init; } = "";
     public string Scope { get; init; } = "";
     public string[] Classes { get; init; } = [];
+    public string[] ShadowHosts { get; init; } = [];
     public bool Numeric { get; init; }
     public string Kind { get; init; } = "value";
     public double[]? Region { get; init; }
@@ -73,6 +75,7 @@ public sealed record Anchor
         Kind is "value" or "area" or "list" && Headers is { Length: <= 30 } &&
         Headers.All(v => v is { Length: <= 250 }) && new[] { Label, Title, RowKey, KeyColumn, Column, ParentId, Scope }.All(v => v is { Length: <= 250 }) &&
         Classes is { Length: <= 3 } && Classes.All(h => h is { Length: > 0 and <= 64 } && !h.Any(char.IsWhiteSpace)) &&
+        ShadowHosts is { Length: <= 6 } && ShadowHosts.All(h => h is { Length: > 0 and <= 180 }) &&
         (Region == null || Region is [_, _, > 0, > 0] && Region.All(v => v is >= -0.01 and <= 1.01) &&
             Region[0] + Region[2] <= 1.01 && Region[1] + Region[3] <= 1.01) &&
         (Offset == null || Kind == "area" && Region == null &&
@@ -150,6 +153,21 @@ public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", in
     public bool HasCellTarget => TargetRowKey.Length > 0 && TargetColumn.Length > 0;
 }
 public sealed record AlertProgress(Alert Rule, int Hits, DateTimeOffset Since, string[] NewKeys);
+public enum SourceKind
+{
+    Web,
+    Json,
+    Feed
+}
+public sealed record FeedSource
+{
+    public string Pointer { get; init; } = "";
+    public string Fields { get; init; } = "";
+    public bool Valid() =>
+        Pointer is { Length: <= 512 } &&
+        (Pointer.Length == 0 || Pointer.StartsWith('/')) &&
+        Fields is { Length: <= 256 };
+}
 public enum BatteryPolicy
 {
     Normal,
@@ -235,6 +253,9 @@ public sealed record Options
     public uint HotkeyKey { get; init; } = 0x4C;
     public string[] RecentUrls { get; init; } = [];
     public BatteryPolicy Battery { get; init; } = BatteryPolicy.Normal;
+    public bool AllowPrivateFeeds { get; init; }
+    public string[] DockedGroups { get; init; } = [];
+    public Dictionary<string, SavedRect>? BoardLayouts { get; init; }
     public LayoutPreset[] Presets { get; init; } = [];
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
         ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
@@ -321,11 +342,13 @@ public sealed record Widget
     public required string Name { get; init; }
     public string Group { get; init; } = "";
     public required string Url { get; init; }
+    public SourceKind Source { get; init; } = SourceKind.Web;
+    public FeedSource? Feed { get; init; }
     public required Anchor Target { get; init; }
     public int Interval { get; init; } = 5;
     public bool ManualOnly { get; init; }
     [JsonIgnore]
-    public bool DirectOnly => ManualOnly || !Target.CanRefresh;
+    public bool DirectOnly => Source == SourceKind.Web ? (ManualOnly || !Target.CanRefresh) : ManualOnly;
     public bool Paused { get; init; }
     public DateTimeOffset? RemovedAt { get; init; }
     public bool Compact { get; init; }
@@ -345,7 +368,9 @@ public sealed record Widget
 
     public void Check()
     {
-        if (!Wire.IsWeb(Url) || Target?.Valid() != true || string.IsNullOrWhiteSpace(Name)
+        if (!Wire.IsWeb(Url) || !Enum.IsDefined(Source) || Target?.Valid() != true || string.IsNullOrWhiteSpace(Name)
+            || (Source == SourceKind.Json && (Feed?.Valid() != true || Feed.Pointer.Length == 0))
+            || (Source == SourceKind.Feed && ((Feed != null && !Feed.Valid()) || Target.Kind != "list"))
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
