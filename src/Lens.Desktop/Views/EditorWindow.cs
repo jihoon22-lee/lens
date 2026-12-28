@@ -19,6 +19,7 @@ internal sealed class EditorWindow : Window
     readonly AlertType[] alerts;
     readonly TextBlock error;
     readonly Button save;
+    bool previewMiniature;
     public Widget? Result { get; private set; }
 
     public EditorWindow(Workspace space, Widget draft, Snapshot? capture = null, bool reset = false, bool imported = false)
@@ -40,7 +41,7 @@ internal sealed class EditorWindow : Window
         limit = new TextBox { Text = draft.Limit.ToString(), MaxLength = 3 }.Named("표시 행 수");
         mode = Choice("보기", isArea ? ["원본 영역"] : ["원본 모양", "간결하게"], draft.Compact ? 1 : 0);
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
-        top = Toggle("항상 위에 고정", draft.Layout.Top);
+        top = Switch("항상 위에 고정", draft.Layout.Top);
         alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
             [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.Appears, AlertType.Disappears] :
             [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Appears, AlertType.Disappears];
@@ -74,8 +75,11 @@ internal sealed class EditorWindow : Window
         }
         RuleState();
         rule.SelectionChanged += (_, _) => RuleState();
-        var fields = Col(Field("위젯 이름", name), Field("그룹  ·  선택", group),
-            Line(Field("보기", mode), right: Field("갱신 주기 (분)", minutes).WidthOf(128).Marg(left: 14)));
+        var basicSection = Section("기본 정보", Field("위젯 이름", name), Field("그룹  ·  선택", group).Marg(bottom: 0));
+        var displayItems = new List<UIElement>
+        {
+            Line(Field("보기", mode).Marg(bottom: 0), right: Field("갱신 주기 (분)", minutes).WidthOf(128).Marg(left: 14, bottom: 0))
+        };
         if (isList)
         {
             var row = state.Last?.Reading;
@@ -95,7 +99,7 @@ internal sealed class EditorWindow : Window
                     columns.Add((i, item));
                     select.Children.Add(item.Marg(right: 10));
                 }
-                fields.Children.Add(Field("간결한 보기와 변경 확인에 쓸 열", select));
+                displayItems.Add(Field("간결한 보기와 변경 확인에 쓸 열", select).Marg(top: 12, bottom: 0));
             }
             if (row is not null)
             {
@@ -117,25 +121,40 @@ internal sealed class EditorWindow : Window
                     list.MaxHeight = 126;
                     var selectRows = new Expander { Header = "행 고르기  ·  선택하지 않으면 전체", Content = list, IsExpanded = draft.RowKeys.Length > 0 };
                     selectRows.SetResourceReference(ForegroundProperty, "Soft");
-                    fields.Children.Add(selectRows.Marg(bottom: 12));
+                    displayItems.Add(selectRows.Marg(top: 10));
                 }
             }
-            fields.Children.Add(Field("최대 표시 행 (1~100)", limit));
+            displayItems.Add(Field("최대 표시 행 (1~100)", limit).Marg(top: 12, bottom: 0));
         }
-        fields.Children.Add(Field("변경 알림", rule));
-        fields.Children.Add(criteria);
-        fields.Children.Add(advanced.Marg(bottom: 10));
-        fields.Children.Add(top);
+        displayItems.Add(top.Marg(top: 12));
         if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
-            fields.Children.Add(manual);
+            displayItems.Add(manual.Marg(top: 6));
+        var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
+        var alertSection = Section("알림 조건", Field("변경 알림", rule), criteria, advanced).Marg(top: 12);
+        var fields = Col(basicSection, displaySection, alertSection);
         manual.IsEnabled = draft.Target.CanRefresh;
         minutes.IsEnabled = manual.IsChecked != true;
         manual.Checked += (_, _) => minutes.IsEnabled = false;
         manual.Unchecked += (_, _) => minutes.IsEnabled = true;
 
-        preview = Box(null, "Card", 0);
-        preview.Height = 188;
+        preview = Box(null, "Card", 0, 11);
+        preview.Height = 192;
         preview.ClipToBounds = true;
+        preview.SizeChanged += (_, _) =>
+        {
+            if (preview.ActualWidth > 2 && preview.ActualHeight > 2)
+                preview.Clip = new RectangleGeometry(new Rect(0, 0, preview.ActualWidth, preview.ActualHeight), 11, 11);
+        };
+        var previewMode = Btn("카드 크기", () => { }, "Quiet");
+        previewMode.MinHeight = 26;
+        previewMode.Padding = new Thickness(8, 3, 8, 3);
+        previewMode.FontSize = 11;
+        previewMode.Click += (_, _) =>
+        {
+            previewMiniature = !previewMiniature;
+            previewMode.Content = previewMiniature ? "바탕화면 크기" : "카드 크기";
+            Draw();
+        };
         var description = imported ?
             "앱에서 새로 열어 확인합니다. Chrome 로그인은 옮겨오지 않습니다. 앱에서 열리지 않으면 직접 갱신을 선택하세요." :
             isArea ? "그림의 변화를 확인합니다. 숫자는 추정하지 않습니다. 원본에서 확대하거나 위치를 다시 정할 수 있습니다." :
@@ -145,7 +164,8 @@ internal sealed class EditorWindow : Window
             description = "기존 기록은 남기고 선택한 위치에서 새 기준으로 시작합니다.";
         if (!draft.Target.CanRefresh)
             description = "직접 갱신 전용입니다. 비슷한 항목과 구분하기 어려워 자동으로 읽지 않습니다. Chrome에서 직접 보내거나 고유한 제목과 함께 다시 선택하세요.";
-        var left = Col(Line(Txt("미리보기", 13, "Soft", true), right: Badge(TypeName(draft.Target.Kind))).Marg(bottom: 12),
+        var left = Col(
+            Line(Txt("미리보기", 13, "Soft", true), right: Row(previewMode.Marg(right: 6), Badge(TypeName(draft.Target.Kind)))).Marg(bottom: 10),
             preview, Txt(Host(draft.Url), 13, "Ink", true).Marg(top: 14), Txt(description, 12, "Soft", wrap: true).Marg(top: 8));
         if (isList)
             left.Children.Add(Txt("최대 100행 · 30열", 11, "Muted").Marg(top: 5));
@@ -215,7 +235,7 @@ internal sealed class EditorWindow : Window
         preview.Child = WidgetBody.Build(w with
         {
             Limit = Math.Clamp(w.Limit, 1, 100)
-        }, state);
+        }, state, previewMiniature);
     }
     void Save()
     {

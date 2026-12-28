@@ -33,11 +33,22 @@ internal static class Windows
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd, uint attr, ref int color, int size);
     public static nint Handle(Window window) => new WindowInteropHelper(window).Handle;
+    static int ColorRef(Color color) => color.R | (color.G << 8) | (color.B << 16);
     public static void TitleBar(Window window)
     {
-        var value = ((SolidColorBrush)Views.Ui.B("Page")).Color.R < 125 ? 1 : 0;
-        if (Handle(window) != 0)
-            _ = DwmSetWindowAttribute(Handle(window), 20, ref value, sizeof(int));
+        var handle = Handle(window);
+        if (handle == 0 || window.AllowsTransparency || window.WindowStyle == WindowStyle.None)
+            return;
+        var page = ((SolidColorBrush)Views.Ui.B("Page")).Color;
+        var stroke = ((SolidColorBrush)Views.Ui.B("Stroke")).Color;
+        var dark = page.R < 125 ? 1 : 0;
+        _ = DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int));
+        var corner = 2; // DWMWCP_ROUND
+        _ = DwmSetWindowAttribute(handle, 33, ref corner, sizeof(int));
+        var border = ColorRef(stroke);
+        _ = DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
+        var caption = ColorRef(page);
+        _ = DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
     }
 
     public const int Shortcut = 0x4c45;

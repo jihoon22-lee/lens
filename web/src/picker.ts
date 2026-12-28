@@ -280,8 +280,8 @@ function take() {
 export const picker = { begin, take, resolve, cancel: () => stop?.() }
 const styles = [
   '*{box-sizing:border-box} [hidden]{display:none!important}',
-  '.box{position:fixed;outline:2px solid #00d2b0;box-shadow:0 0 0 99999px #07162370;background:#0cfacd26;border-radius:3px;pointer-events:none}',
-  '.bar{pointer-events:auto;position:fixed;left:50%;transform:translateX(-50%);top:16px;display:flex;align-items:center;gap:6px;max-width:97vw;padding:7px 9px 7px 14px;background:#122037;color:#f7fafd;font:13px/20px system-ui,sans-serif;border:1px solid #758394;border-radius:14px;box-shadow:0 4px 18px #1116;white-space:nowrap}',
-  '.bar.below{bottom:16px;top:auto}strong{font-size:17px;color:#60e8ce;margin-right:8px}span{margin-right:5px;overflow:hidden;text-overflow:ellipsis}',
-  'button{border:0;border-radius:8px;padding:7px 10px;background:#30415d;color:white;cursor:pointer;font:600 13px system-ui}button:hover{background:#465975}.ok{background:#45dec0;color:#0a2b36}.ok:hover{background:#6af3d6}',
+  '.box{position:fixed;outline:2px solid #00d2b0;box-shadow:0 0 0 99999px #0716236e,0 0 0 4px #00d2b038;background:#0cfacd1f;border-radius:4px;pointer-events:none;transition:left 60ms ease-out,top 60ms ease-out,width 60ms ease-out,height 60ms ease-out}',
+  '.bar{pointer-events:auto;position:fixed;left:50%;transform:translateX(-50%);top:16px;display:flex;align-items:center;gap:6px;max-width:97vw;padding:7px 10px 7px 14px;background:#101d31eb;backdrop-filter:blur(12px);color:#f7fafd;font:13px/20px "Segoe UI Variable Text",system-ui,sans-serif;border:1px solid #4d647e;border-radius:14px;box-shadow:0 8px 28px #07111e88;white-space:nowrap}',
+  '.bar.below{bottom:16px;top:auto}strong{font-size:16px;color:#66ebd2;margin-right:8px;letter-spacing:-0.02em}span{margin-right:5px;overflow:hidden;text-overflow:ellipsis}',
+  'button{border:0;border-radius:8px;padding:7px 10px;background:#263852;color:#f5f9fc;cursor:pointer;font:600 13px "Segoe UI Variable Text",system-ui;transition:background 110ms ease}button:hover{background:#384f70}.ok{background:#42dfc1;color:#082630}.ok:hover{background:#66f2d6}',
 ].join('')
