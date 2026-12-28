@@ -14,6 +14,7 @@ internal sealed class Shell : IDisposable
 {
     readonly string folder;
     readonly Dictionary<Guid, WidgetWindow> windows = [];
+    readonly Dictionary<string, GroupBoardWindow> boards = new(StringComparer.Ordinal);
     readonly Forms.NotifyIcon? tray;
     readonly Platform.ToastNotifier? toast;
     readonly HwndSource? receiver;
@@ -75,13 +76,17 @@ internal sealed class Shell : IDisposable
     {
         foreach (var w in Space.Widgets.ToArray())
             Update(w.Id);
+        SyncBoards();
         if (!trayOnly || Count == 0)
             Manage();
         Space.Start();
         Application.Current.Dispatcher.BeginInvoke(ProcessInbox);
     }
 
-    public IEnumerable<nint> Neighbors(Guid except) => windows.Values.Where(w => w.WidgetId != except && w.IsVisible).Select(Win.Handle);
+    public IEnumerable<nint> Neighbors(Guid except, nint exceptHandle = 0) =>
+        windows.Values.Where(w => w.WidgetId != except && w.IsVisible).Select(Win.Handle)
+            .Concat(boards.Values.Where(b => b.IsVisible).Select(Win.Handle))
+            .Where(h => h != 0 && h != exceptHandle);
     public void Manage()
     {
         if (disposed)
@@ -110,6 +115,13 @@ internal sealed class Shell : IDisposable
             ShowWidgets(true);
         manager.ConfirmAdded(created);
     }
+    public void AddFeed()
+    {
+        Manage();
+        var wizard = new FeedWizardWindow(Space) { Owner = manager };
+        if (wizard.ShowDialog() == true && wizard.SavedId is { } saved)
+            Added(saved);
+    }
     public void Edit(Guid id)
     {
         if (Space.Find(id) is not { } w)
@@ -119,8 +131,14 @@ internal sealed class Shell : IDisposable
     }
     public void OpenSource(Guid id)
     {
-        if (Space.Find(id) is { } w)
-            Browse(w.Url, w);
+        if (Space.Find(id) is not { } w)
+            return;
+        if (w.Source != SourceKind.Web)
+        {
+            Edit(id);
+            return;
+        }
+        Browse(w.Url, w);
     }
     public void History(Guid? id = null)
     {
@@ -161,9 +179,30 @@ internal sealed class Shell : IDisposable
         {
             if (!windows.TryGetValue(id, out var view))
                 windows[id] = view = new WidgetWindow(this, w);
-            view.Reveal(!hidden);
+            view.Reveal(!hidden && !Space.IsDocked(w));
         }
+        SyncBoards();
         manager.ScheduleRefresh(id);
+    }
+
+    void SyncBoards(bool peek = false)
+    {
+        if (disposed)
+            return;
+        var activeDocked = Space.Options.DockedGroups
+            .Where(g => Space.Widgets.Any(w => w.Group == g))
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var stale in boards.Keys.Where(g => !activeDocked.Contains(g)).ToArray())
+        {
+            if (boards.Remove(stale, out var board))
+                board.Destroy();
+        }
+        foreach (var group in activeDocked)
+        {
+            if (!boards.TryGetValue(group, out var board))
+                boards[group] = board = new GroupBoardWindow(this, group);
+            board.Reveal(!hidden, peek);
+        }
     }
 
     public void ShowWidgets(bool peek)
@@ -172,6 +211,7 @@ internal sealed class Shell : IDisposable
         peeking = peek;
         foreach (var win in windows.Values)
             win.Reveal(true, peek);
+        SyncBoards(peek);
         manager.ScheduleRefresh();
     }
     public void ToggleWidgets()
@@ -184,6 +224,8 @@ internal sealed class Shell : IDisposable
             peeking = false;
             foreach (var win in windows.Values)
                 win.Reveal(false);
+            foreach (var board in boards.Values)
+                board.Reveal(false);
             manager.ScheduleRefresh();
         }
     }
@@ -314,9 +356,10 @@ internal sealed class Shell : IDisposable
             if (Space.Find(id) is { } item)
                 Space.AddOrEdit(change(item));
         }
-        Add("원본 위치 열기", () => OpenSource(id));
+        if (w.Source == SourceKind.Web)
+            Add("원본 위치 열기", () => OpenSource(id));
         Add("위젯 설정", () => Edit(id));
-        if (w.Target.Kind != "area")
+        if (w.Source == SourceKind.Web && w.Target.Kind != "area")
             Add(compact ? "원본 모양으로 보기" : "간결하게 보기", () => EditState(x => x with { Compact = !compact }));
         Add("변경 기록", () => History(id));
         if (w.Target.Kind == "value" || w.Rule.HasCellTarget)
@@ -328,7 +371,7 @@ internal sealed class Shell : IDisposable
         Add(w.Layout.Hidden ? "위젯 표시" : "위젯 숨기기", () => Layout(p => p with { Hidden = !p.Hidden }));
         Add("항상 위", () => Layout(p => p with { Top = !p.Top }), w.Layout.Top);
         Add("배치 잠금", () => Layout(p => p with { Locked = !p.Locked }), w.Layout.Locked);
-        if (!compact)
+        if (!compact && w.Source == SourceKind.Web)
             Add("제목바 표시", () => EditState(x => x with { Style = x.Style with { ShowHeader = !x.Style.ShowHeader } }), w.Style.ShowHeader);
         if (w.Target.Kind == "area")
             Add("비율 유지", () => EditState(x => x with { Style = x.Style with { LockAspect = !x.Style.LockAspect } }), w.Style.LockAspect);
@@ -345,14 +388,15 @@ internal sealed class Shell : IDisposable
         var opacity = Add("불투명도", () => { });
         foreach (var f in new[] { 1.0, 0.9, 0.75, 0.55, 0.35 })
             Add($"{f:P0}", () => Layout(p => p with { Opacity = f }), Math.Abs(w.Layout.Opacity - f) < 0.001, opacity);
-        if (!compact)
+        if (!compact && w.Source == SourceKind.Web)
         {
             var z = Add("확대 · 축소", () => { });
             foreach (var f in new[] { 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4 })
                 Add($"{f:P0}", () => Layout(p => p with { Zoom = f }), Math.Abs(w.Layout.Zoom - f) < 0.001, z);
         }
         menu.Items.Add(new Separator());
-        Add("영역 다시 선택", () => Browse(w.Url, w, true));
+        if (w.Source == SourceKind.Web)
+            Add("영역 다시 선택", () => Browse(w.Url, w, true));
         Add("위젯 복제", () => { if (Space.Find(id) is { } source) Added(Space.Duplicate(source)); });
         Add("위젯 삭제…", () =>
         {
@@ -421,6 +465,8 @@ internal sealed class Shell : IDisposable
     {
         foreach (var win in windows.Values)
             win.Relocate(temporary);
+        foreach (var board in boards.Values)
+            board.Relocate();
     }
     void PreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
     {
@@ -443,6 +489,7 @@ internal sealed class Shell : IDisposable
         }
         foreach (var win in windows.Values)
             win.Apply(true);
+        SyncBoards();
         manager.ScheduleRefresh();
     }
 
@@ -537,6 +584,9 @@ internal sealed class Shell : IDisposable
             tray.Icon?.Dispose();
             tray.Dispose();
         }
+        foreach (var board in boards.Values)
+            board.Destroy();
+        boards.Clear();
         foreach (var widget in windows.Values)
             widget.Destroy();
         windows.Clear();

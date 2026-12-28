@@ -25,6 +25,7 @@ internal static class SettingsView
         var keyIndex = Math.Clamp((int)options.HotkeyKey - 'A', 0, 25);
         var hotkeyKey = Choice("단축키 문자", keyLetters, keyIndex).WidthOf(74);
         var battery = Choice("배터리 사용 시 동작", ["평소와 같이 갱신", "갱신 주기 2배로 감속", "자동 갱신 일시정지"], (int)options.Battery);
+        var allowPrivateFeeds = Switch("로컬 · 사설망 JSON/RSS 피드 허용 (사내 서버 · NAS)", options.AllowPrivateFeeds);
         var quiet = Switch("방해 금지 시간 사용", options.Quiet);
         var from = new TextBox { Text = options.QuietFrom.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("시작 시각");
         var to = new TextBox { Text = options.QuietUntil.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("종료 시각");
@@ -48,6 +49,7 @@ internal static class SettingsView
                     HotkeyModifiers = modValues[Math.Max(0, hotkeyMod.SelectedIndex)],
                     HotkeyKey = (uint)('A' + Math.Max(0, hotkeyKey.SelectedIndex)),
                     Battery = (BatteryPolicy)Math.Clamp(battery.SelectedIndex, 0, 2),
+                    AllowPrivateFeeds = allowPrivateFeeds.IsChecked == true,
                     Quiet = quiet.IsChecked == true,
                     QuietFrom = start,
                     QuietUntil = end
@@ -72,6 +74,8 @@ internal static class SettingsView
             Txt(shell.ShortcutRegistered ? $"현재 등록됨: {shell.ShortcutText}" : "단축키를 등록할 수 없습니다. 다른 조합을 선택하거나 트레이 메뉴를 이용하세요.",
                 12, shell.ShortcutRegistered ? "Muted" : "Warning", wrap: true).Marg(top: 6),
             Field("배터리 사용 시 동작", battery).Marg(top: 14, bottom: 0),
+            allowPrivateFeeds.Marg(top: 14),
+            Txt("기본값은 꺼짐입니다. 로컬호스트나 사내 IP(10.x, 192.168.x 등) 피드를 감시할 때만 켜세요.", 12, "Muted", wrap: true).Marg(top: 4),
             quiet.Marg(top: 14),
             Row(from, Txt("부터", 13, "Soft").Marg(8, 0, 14), to, Txt("까지", 13, "Soft").Marg(8)).Marg(top: 6),
             Txt("이 시간에는 변경 기록만 남습니다. 시작과 종료가 같으면 하루 내내 알림을 끕니다.", 12, "Muted", wrap: true).Marg(top: 8),

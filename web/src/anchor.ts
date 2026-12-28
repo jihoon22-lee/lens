@@ -19,6 +19,7 @@ export type Anchor = {
   scope?: string
   classes?: string[]
   numeric?: boolean
+  shadowHosts?: string[]
   // Pixel offsets from a uniquely identifiable element when a crop spans siblings.
   offset?: number[] | null
 }
@@ -39,6 +40,74 @@ const norm = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim().sl
 const words = (el: Element | null | undefined) =>
   el ? norm((el as HTMLElement).innerText ?? el.textContent) : ''
 const tags = (el: Element) => el.localName.toLowerCase()
+const MAX_SHADOW_DEPTH = 6
+const MAX_DOM_SCAN = 15000
+
+function parentOf(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement
+  const root = el.getRootNode()
+  return root instanceof ShadowRoot ? root.host : null
+}
+export function composedParent(el: Element): Element | null {
+  return parentOf(el)
+}
+function composedContains(ancestor: Element, node: Element): boolean {
+  for (let cur: Element | null = node; cur; cur = parentOf(cur)) {
+    if (cur === ancestor) return true
+  }
+  return false
+}
+export function deepElementFromPoint(x: number, y: number): Element | null {
+  let node: Element | null = document.elementFromPoint(x, y)
+  let depth = 0
+  while (node && node.shadowRoot && depth < MAX_SHADOW_DEPTH) {
+    const inner = node.shadowRoot.elementFromPoint(x, y)
+    if (!inner || inner === node) break
+    node = inner
+    depth++
+  }
+  return node
+}
+function inMatchingAncestor(el: Element, selector: string): boolean {
+  for (let cur: Element | null = el; cur; cur = parentOf(cur)) {
+    if (cur.matches(selector)) return true
+  }
+  return false
+}
+function shadowHostChain(el: Element): string[] {
+  const chain: string[] = []
+  let root = el.getRootNode()
+  while (root instanceof ShadowRoot && chain.length < MAX_SHADOW_DEPTH) {
+    const host = root.host
+    let key = tags(host)
+    for (const attr of ['id', 'data-testid', 'data-id', 'data-key', 'aria-label']) {
+      const val = stableValue(host.getAttribute(attr))
+      if (val) {
+        key += '[' + attr + '=' + val + ']'
+        break
+      }
+    }
+    chain.unshift(key)
+    root = host.getRootNode()
+  }
+  return chain
+}
+function deepElementsByTag(tag: string): Element[] | null {
+  const found: Element[] = []
+  let scanned = 0
+  function visit(root: Document | ShadowRoot, depth: number): boolean {
+    const nodes = root.querySelectorAll('*')
+    for (const el of nodes) {
+      if (++scanned > MAX_DOM_SCAN) return false
+      if (tags(el) === tag) found.push(el)
+      if (el.shadowRoot && depth < MAX_SHADOW_DEPTH) {
+        if (!visit(el.shadowRoot, depth + 1)) return false
+      }
+    }
+    return true
+  }
+  return visit(document, 0) ? found : null
+}
 function painted(el: Element) {
   const r = el.getBoundingClientRect()
   const css = getComputedStyle(el)
@@ -51,27 +120,35 @@ function painted(el: Element) {
   )
 }
 export function visible(el: Element) {
-  return painted(el) && !el.closest('[hidden],[aria-hidden=true]')
+  return painted(el) && !inMatchingAncestor(el, '[hidden],[aria-hidden=true]')
 }
 export function hasPasswordField() {
-  for (const el of document.querySelectorAll('input[type=password]')) {
-    if (el.getClientRects().length === 0 || !visible(el)) continue
-    const r = el.getBoundingClientRect()
-    if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) continue
-    let hiddenAncestor = false
-    for (let p: Element | null = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
-      const css = getComputedStyle(p)
-      if (css.opacity === '0' || css.visibility === 'hidden' || css.display === 'none') {
-        hiddenAncestor = true
-        break
+  const checkRoot = (root: Document | ShadowRoot, depth: number): boolean => {
+    for (const el of root.querySelectorAll('input[type=password]')) {
+      if (el.getClientRects().length === 0 || !visible(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) continue
+      let hiddenAncestor = false
+      for (let p: Element | null = parentOf(el); p && p !== document.documentElement; p = parentOf(p)) {
+        const css = getComputedStyle(p)
+        if (css.opacity === '0' || css.visibility === 'hidden' || css.display === 'none') {
+          hiddenAncestor = true
+          break
+        }
+      }
+      if (!hiddenAncestor) return true
+    }
+    if (depth < 3) {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot && checkRoot(el.shadowRoot, depth + 1)) return true
       }
     }
-    if (!hiddenAncestor) return true
+    return false
   }
-  return false
+  return checkRoot(document, 0)
 }
 export function eligible(el: Element | null): el is Element {
-  return !!el && !el.closest(forbidden) && el !== document.documentElement && visible(el)
+  return !!el && !inMatchingAncestor(el, forbidden) && el !== document.documentElement && visible(el)
 }
 function stableValue(s: string | null) {
   if (!s || s.length > 100 || /[0-9a-f]{14,}|^:r\d+:$|[0-9]{9,}/i.test(s)) return ''
@@ -106,9 +183,12 @@ function contextTitle(el: Element) {
 function label(el: Element) {
   const ref = el.getAttribute('aria-labelledby')
   if (ref) {
+    const root = el.getRootNode()
+    const byId = (id: string) =>
+      root instanceof ShadowRoot ? root.getElementById(id) : document.getElementById(id)
     const text = ref
       .split(/\s+/)
-      .map((id) => document.getElementById(id))
+      .map(byId)
       .filter((node) => node && node !== el && !node.contains(el))
       .map(words)
       .join(' ')
@@ -268,6 +348,7 @@ export function describe(el: Element, rect?: Rect): Anchor {
   }
   const { rowKey, keyColumn, column, headers } = tableData(el)
   const kind = kindOf(el, !!rect)
+  const shadowHosts = shadowHostChain(el)
   return {
     v: 1,
     tag: tags(el),
@@ -278,6 +359,7 @@ export function describe(el: Element, rect?: Rect): Anchor {
     parentId: ancestorId(el),
     scope: componentKey(el),
     classes: classHints(el),
+    shadowHosts,
     kind,
     rowKey,
     keyColumn,
@@ -301,6 +383,7 @@ function hasIdentity(a: Anchor) {
     (a.rowKey && (a.column || a.tag === 'tr')) ||
     (a.kind === 'list' && a.headers.length) ||
     a.tag === 'h1' ||
+    a.shadowHosts?.some((h) => h.includes('[')) ||
     ['id', 'data-id', 'data-key', 'data-testid', 'aria-label'].some((k) => a.attrs[k]?.trim())
   )
 }
@@ -311,14 +394,19 @@ export function locate(a: Anchor, status?: Lookup): Element | null {
   if (a.autoEligible === false || !hasIdentity(a)) return null
   if (a.v !== 1 || !/^[a-z][a-z0-9-]{0,59}$/.test(a.tag) || !['area', 'value', 'list'].includes(a.kind))
     return null
-  const all = document.getElementsByTagName(a.tag)
-  if (all.length > 15000) return null
+  const wantShadow = a.shadowHosts ?? []
+  const all = wantShadow.length ? deepElementsByTag(a.tag) : document.getElementsByTagName(a.tag)
+  if (!all || all.length > MAX_DOM_SCAN) return null
   let match: Element | null = null
   const exactKeys = priorities.filter((k) => Object.hasOwn(a.attrs, k))
   const identified = exactKeys.length > 0 || !!(a.rowKey && a.column)
   const needClass = !identified && !!a.classes?.length
   const tables = new WeakMap<Element, TableMeta>()
   for (const el of all) {
+    if (wantShadow.length) {
+      const chain = shadowHostChain(el)
+      if (chain.length !== wantShadow.length || chain.some((h, idx) => h !== wantShadow[idx])) continue
+    }
     if (exactKeys.some((k) => el.getAttribute(k) !== a.attrs[k])) continue
     if (needClass && !a.classes!.some((c) => el.classList.contains(c))) continue
     if (a.parentId && a.parentId !== ancestorId(el)) continue
@@ -445,7 +533,10 @@ export function read(el: Element, a: Anchor): Result {
   if (r.width < 2 || r.height < 2 || r.width > 4096 || r.height > 4096 || r.width * r.height > 6000000)
     return { error: 'size' }
   // Overlays can be siblings, and aria-hidden does not make a field invisible.
-  const sensitive = Array.from(document.querySelectorAll(forbidden))
+  const root = el.getRootNode()
+  const sensitive = Array.from(document.querySelectorAll(forbidden)).concat(
+    root instanceof ShadowRoot ? Array.from(root.querySelectorAll(forbidden)) : [],
+  )
   if (
     sensitive.some((x) => {
       if (x.hasAttribute('data-lens-menu') || !painted(x)) return false
@@ -465,11 +556,11 @@ export function read(el: Element, a: Anchor): Result {
     const x = r.x + (r.width < 30 ? r.width / 2 : r.width * u),
       y = r.y + (r.height < 30 ? r.height / 2 : r.height * v)
     if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
-      const surface = document.elementFromPoint(x, y)
+      const surface = deepElementFromPoint(x, y)
       if (
         surface &&
-        !el.contains(surface) &&
-        !surface.contains(el) &&
+        !composedContains(el, surface) &&
+        !composedContains(surface, el) &&
         (!a.offset || surface.closest('dialog,[role=dialog],[aria-modal=true],[popover]'))
       )
         return { error: 'covered' }

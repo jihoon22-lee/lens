@@ -6,6 +6,7 @@ ComparisonTests.Register(suite);
 ScheduleTests.Register(suite);
 StoreTests.Register(suite);
 MetricsTests.Register(suite);
+FeedTests.Register(suite);
 ContractTests.Register(suite);
 
 suite.Cases.Add(new XAttribute("tests", suite.Cases.Elements().Count()), new XAttribute("failures", suite.Failures));

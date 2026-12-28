@@ -11,6 +11,7 @@ internal sealed class EditorWindow : Window
     readonly Snapshot? snapshot;
     readonly bool reset;
     readonly TextBox name, group, minutes, limit, term, secondaryTerm, consecutive, cooldown, activeFrom, activeUntil;
+    readonly TextBox? feedPointer, feedFields;
     readonly ComboBox mode, rule, combinator, secondaryRule, sensitivity, cardStyle, accentColor;
     readonly ComboBox? targetRowBox, targetColBox;
     readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled, silentAlert;
@@ -40,11 +41,19 @@ internal sealed class EditorWindow : Window
         MinWidth = Math.Min(710, Width);
         var isArea = draft.Target.Kind == "area";
         var isList = draft.Target.Kind == "list";
+        var isFeed = draft.Source != SourceKind.Web;
         name = new TextBox { Text = draft.Name, MaxLength = 180 }.Named("위젯 이름");
         group = new TextBox { Text = draft.Group, MaxLength = 60 }.Named("그룹");
         minutes = new TextBox { Text = draft.Interval.ToString(), MaxLength = 4 }.Named("갱신 주기");
         limit = new TextBox { Text = draft.Limit.ToString(), MaxLength = 3 }.Named("표시 행 수");
-        mode = Choice("보기", isArea ? ["원본 영역"] : ["원본 모양", "간결하게"], draft.Compact ? 1 : 0);
+        mode = Choice("보기", isArea ? ["원본 영역"] : isFeed ? ["간결하게"] : ["원본 모양", "간결하게"], isFeed ? 0 : draft.Compact ? 1 : 0);
+        if (isFeed)
+            mode.IsEnabled = false;
+        if (draft.Source == SourceKind.Json)
+        {
+            feedPointer = new TextBox { Text = draft.Feed?.Pointer ?? "/", MaxLength = 512 }.Named("JSON 경로");
+            feedFields = new TextBox { Text = draft.Feed?.Fields ?? "", MaxLength = 256 }.Named("배열 표시 필드");
+        }
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Switch("항상 위에 고정", draft.Layout.Top);
         showHeader = Switch("원본 모양에 제목바 표시", draft.Style.ShowHeader);
@@ -298,11 +307,17 @@ internal sealed class EditorWindow : Window
         }
         displayItems.Add(Line(Field("카드 스타일", cardStyle).Marg(bottom: 0), right: Field("강조 색상", accentColor).WidthOf(150).Marg(left: 14, bottom: 0)).Marg(top: 12));
         displayItems.Add(top.Marg(top: 10));
-        displayItems.Add(showHeader.Marg(top: 4));
+        if (!isFeed)
+            displayItems.Add(showHeader.Marg(top: 4));
         if (isArea)
             displayItems.Add(lockAspect.Marg(top: 4));
-        if (!draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
+        if (!isFeed && !draft.Url.StartsWith("https://demo.lens.test/", StringComparison.Ordinal))
             displayItems.Add(manual.Marg(top: 6));
+        if (feedPointer != null && feedFields != null)
+        {
+            displayItems.Add(Field("JSON Pointer 경로", feedPointer).Marg(top: 10, bottom: 0));
+            displayItems.Add(Field("배열 표시 필드 (선택, 쉼표 구분)", feedFields).Marg(top: 8, bottom: 0));
+        }
         displayItems.Add(scheduleExpander.Marg(top: 8));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
         var alertItems = new List<UIElement>();
@@ -314,8 +329,8 @@ internal sealed class EditorWindow : Window
         alertItems.Add(advanced);
         var alertSection = Section("알림 조건", alertItems.ToArray()).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
-        manual.IsEnabled = draft.Target.CanRefresh;
-        minutes.IsEnabled = manual.IsChecked != true;
+        manual.IsEnabled = !isFeed && draft.Target.CanRefresh;
+        minutes.IsEnabled = isFeed || manual.IsChecked != true;
         manual.Checked += (_, _) => minutes.IsEnabled = false;
         manual.Unchecked += (_, _) => minutes.IsEnabled = true;
 
@@ -425,7 +440,10 @@ internal sealed class EditorWindow : Window
             Interval = interval,
             Limit = n,
             Columns = picks.Length == columns.Count ? [] : picks,
-            Compact = mode.SelectedIndex == 1,
+            Compact = original.Source != SourceKind.Web || mode.SelectedIndex == 1,
+            Feed = feedPointer != null
+                ? new FeedSource { Pointer = feedPointer.Text.Trim(), Fields = feedFields?.Text.Trim() ?? "" }
+                : original.Feed,
             RowKeys = rowOptions.Count == 0 ? original.RowKeys : rowOptions.Where(p => p.box.IsChecked == true).Select(p => p.key).ToArray(),
             Layout = original.Layout with
             {
@@ -439,7 +457,7 @@ internal sealed class EditorWindow : Window
                 Accent = accentKeys[Math.Clamp(accentColor.SelectedIndex, 0, accentKeys.Length - 1)],
                 LockAspect = lockAspect.IsChecked == true
             },
-            ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
+            ManualOnly = original.Source == SourceKind.Web && (!original.Target.CanRefresh || manual.IsChecked == true),
             Rule = SelectedAlert() == AlertType.None ? new() : new(
                 SelectedAlert(),
                 term.Text.Trim(),
