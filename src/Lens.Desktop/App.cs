@@ -21,6 +21,7 @@ internal sealed class App : Application
             return 0;
         }
         using var installing = new Mutex(false, @"Local\" + LocalProtection.AppId + ".App.Running");
+        using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + LocalProtection.AppId + ".App.Quit");
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         try
         {
@@ -34,6 +35,7 @@ internal sealed class App : Application
             TaskScheduler.UnobservedTaskException += unobserved;
             var wake = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => app.Dispatcher.BeginInvoke(shell.Manage), null, -1, false);
             var pickup = ThreadPool.RegisterWaitForSingleObject(inbox, (_, _) => app.Dispatcher.BeginInvoke(shell.ProcessInbox), null, -1, false);
+            var stop = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => app.Dispatcher.BeginInvoke(shell.Quit), null, -1, false);
             app.Startup += (_, _) => shell.Launch(args.Contains("--tray") || importing);
             app.SessionEnding += (_, _) => shell.Dispose();
             app.DispatcherUnhandledException += (_, e) =>
@@ -60,6 +62,7 @@ internal sealed class App : Application
                 TaskScheduler.UnobservedTaskException -= unobserved;
                 wake.Unregister(null);
                 pickup.Unregister(null);
+                stop.Unregister(null);
             }
         }
         catch (Exception err)

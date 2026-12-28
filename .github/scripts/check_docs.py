@@ -102,10 +102,16 @@ require(
 )
 version = ElementTree.parse(ROOT / "Directory.Build.props").findtext(".//Version")
 require(
-    version == json.loads(read("web/package.json"))["version"] == manifest["version"] == manifest["version_name"] == "0.1.0",
+    bool(version and re.fullmatch(r"\d+\.\d+\.\d+", version)),
+    f"Invalid project version: {version}",
+)
+app_manifest = read("src/Lens.Desktop/app.manifest")
+require(
+    version == json.loads(read("web/package.json"))["version"] == manifest["version"] == manifest["version_name"]
+    and f'version="{version}.0"' in app_manifest,
     "Inconsistent release version",
 )
-require(manifest["version"] == "0.1.0" and "v0.1.0" in read("README.md"), "Check first release identity")
+require(f"v{version}" in read("README.md"), "Check release identity in README.md")
 for asset in (f"lens-v{version}-win-x64-setup.exe", f"lens-v{version}-chrome.zip", "SHA256SUMS"):
     url = f"https://github.com/jihoon22-lee/lens/releases/download/v{version}/{asset}"
     for doc in ("README.md", "docs/site/index.html", "docs/INSTALL.md", "docs/RELEASE.md"):
