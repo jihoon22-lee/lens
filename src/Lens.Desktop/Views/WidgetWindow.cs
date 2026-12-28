@@ -23,6 +23,8 @@ internal sealed class WidgetWindow : Window
     readonly Button pin;
     bool initialized, disposing;
     Position? last;
+    WidgetStyle? lastStyle;
+    double lastOpacity = -1;
     Snapshot? previous;
     Widget? config;
     bool sizing;
@@ -239,11 +241,22 @@ internal sealed class WidgetWindow : Window
             Win.Level(handle, layout.Top, shell.IsPeeking);
             pin.Content = Glyph(layout.Top ? "\uE77A" : "\uE718", 15, layout.Top ? "Accent" : "Soft");
         }
-        Opacity = w.Style.Card == CardStyle.Glass ? Math.Min(layout.Opacity, 0.9) : layout.Opacity;
-        Title = w.Name + " · lens";
-        foreach (var g in resizeGrips)
-            g.IsEnabled = !layout.Locked;
-        ApplyCardStyle(w.Style);
+        var targetOpacity = w.Style.Card == CardStyle.Glass ? Math.Min(layout.Opacity, 0.9) : layout.Opacity;
+        if (force || Math.Abs(lastOpacity - targetOpacity) > 0.0005)
+        {
+            Opacity = targetOpacity;
+            lastOpacity = targetOpacity;
+        }
+        if (force || config?.Name != w.Name)
+            Title = w.Name + " · lens";
+        if (force || last?.Locked != layout.Locked)
+            foreach (var g in resizeGrips)
+                g.IsEnabled = !layout.Locked;
+        if (force || lastStyle != w.Style)
+        {
+            ApplyCardStyle(w.Style);
+            lastStyle = w.Style;
+        }
         var state = Space.Last(id);
         if (force || previous != state.Last || BodyChanged(config, w))
         {

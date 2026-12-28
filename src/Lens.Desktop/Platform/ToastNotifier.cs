@@ -76,6 +76,12 @@ internal sealed class ToastNotifier : IDisposable
         [PreserveSig] int Invoke(nint sender, nint args);
     }
 
+    [ComImport, Guid("61C2402F-0ED0-5A18-AB69-59F4AA99A368"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IToastDismissedHandler
+    {
+        [PreserveSig] int Invoke(nint sender, nint args);
+    }
+
     [ComImport, Guid("997E2675-059E-4E60-8B06-1760917C8B80"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IToastNotification
     {
@@ -85,7 +91,7 @@ internal sealed class ToastNotifier : IDisposable
         [PreserveSig] int GetContent(out nint content);
         [PreserveSig] int PutExpirationTime(nint value);
         [PreserveSig] int GetExpirationTime(out nint value);
-        [PreserveSig] int AddDismissed(nint handler, out long token);
+        [PreserveSig] int AddDismissed(IToastDismissedHandler handler, out long token);
         [PreserveSig] int RemoveDismissed(long token);
         [PreserveSig] int AddActivated(IToastActivatedHandler handler, out long token);
     }
@@ -142,8 +148,20 @@ internal sealed class ToastNotifier : IDisposable
         }
     }
 
+    sealed class DismissedHandler(Action onDismissed) : IToastDismissedHandler
+    {
+        public int Invoke(nint sender, nint args)
+        {
+            try
+            { onDismissed(); }
+            catch (Exception) { }
+            return 0;
+        }
+    }
+
     readonly Action<ToastAction> onAction;
-    readonly Queue<(nint ToastPtr, ActivatedHandler Handler)> live = new();
+    readonly object liveLock = new();
+    readonly List<(nint ToastPtr, ActivatedHandler Activated, DismissedHandler Dismissed)> live = [];
     bool registered;
     bool disposed;
 
@@ -252,9 +270,12 @@ internal sealed class ToastNotifier : IDisposable
                 if (ParseAction(arg) is { } action)
                     onAction(action);
             });
+            var trackedPtr = toastPtr;
+            var dismissed = new DismissedHandler(() => ReleaseTracked(trackedPtr));
             var toast = (IToastNotification)Marshal.GetObjectForIUnknown(toastPtr);
             if (toast.AddActivated(handler, out _) != 0)
                 return false;
+            _ = toast.AddDismissed(dismissed, out _);
 
             hAppId = CreateHString(AppUserModelId);
             if (manager.CreateToastNotifierWithId(hAppId, out notifierPtr) != 0 || notifierPtr == 0)
@@ -263,15 +284,24 @@ internal sealed class ToastNotifier : IDisposable
             if (notifier.Show(toastPtr) != 0)
                 return false;
 
-            // Keep toast + CCW delegate alive while user may interact with Action Center.
-            live.Enqueue((toastPtr, handler));
-            toastPtr = 0;
-            while (live.Count > MaxTrackedToasts)
+            // Keep toast + CCW delegates alive until dismissed or evicted from Action Center.
+            List<nint>? evicted = null;
+            lock (liveLock)
             {
-                var (oldPtr, _) = live.Dequeue();
-                if (oldPtr != 0)
-                    Marshal.Release(oldPtr);
+                if (disposed)
+                    return false;
+                live.Add((toastPtr, handler, dismissed));
+                toastPtr = 0;
+                while (live.Count > MaxTrackedToasts)
+                {
+                    evicted ??= [];
+                    evicted.Add(live[0].ToastPtr);
+                    live.RemoveAt(0);
+                }
             }
+            if (evicted != null)
+                foreach (var oldPtr in evicted)
+                    ReleaseCom(oldPtr);
             return true;
         }
         catch (Exception) { return false; }
@@ -311,15 +341,39 @@ internal sealed class ToastNotifier : IDisposable
             Marshal.Release(ptr);
     }
 
+    void ReleaseTracked(nint ptr)
+    {
+        if (ptr == 0)
+            return;
+        bool removed = false;
+        lock (liveLock)
+        {
+            for (int i = 0; i < live.Count; i++)
+            {
+                if (live[i].ToastPtr == ptr)
+                {
+                    live.RemoveAt(i);
+                    removed = true;
+                    break;
+                }
+            }
+        }
+        if (removed)
+            ReleaseCom(ptr);
+    }
+
     public void Dispose()
     {
-        if (disposed)
-            return;
-        disposed = true;
-        while (live.Count > 0)
+        List<nint> toRelease;
+        lock (liveLock)
         {
-            var (ptr, _) = live.Dequeue();
-            ReleaseCom(ptr);
+            if (disposed)
+                return;
+            disposed = true;
+            toRelease = live.Select(item => item.ToastPtr).ToList();
+            live.Clear();
         }
+        foreach (var ptr in toRelease)
+            ReleaseCom(ptr);
     }
 }

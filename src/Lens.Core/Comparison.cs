@@ -227,9 +227,11 @@ public static partial class Comparison
 
 public static class Schedule
 {
-    public static Observation AfterInterruption(Widget w, Observation obs, DateTimeOffset now, TimeZoneInfo? tz = null)
+    public static Observation AfterInterruption(Widget w, Observation obs, DateTimeOffset now, TimeZoneInfo? tz = null) =>
+        AfterInterruption(w, obs, now, 1, false, tz);
+    public static Observation AfterInterruption(Widget w, Observation obs, DateTimeOffset now, int intervalMultiplier, bool batteryPaused = false, TimeZoneInfo? tz = null)
     {
-        if (obs.Attempted == null || Next(w, obs, 1, now, tz) is not { } due || due >= now)
+        if (batteryPaused || obs.Attempted == null || Next(w, obs, intervalMultiplier, now, tz) is not { } due || due >= now)
             return obs;
         return obs with
         {

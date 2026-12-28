@@ -11,11 +11,13 @@ internal sealed class Workspace : IDisposable
     public readonly Renderer Renderer;
     public readonly RecoveryFiles Recovery;
     public readonly DiagnosticLog Diagnostics = new();
-    bool layoutSaved;
+    internal readonly RecoveryCoordinator RecoveryQueue;
+    internal Func<bool>? BatteryProbe { get; set; }
     CancellationTokenSource? wakeWait;
-    readonly SemaphoreSlim recoveryLock = new(1, 1);
-    Task recoveryTask = Task.CompletedTask;
-    public string RecoveryWarning { get; private set; } = "";
+    string upgradeRecoveryWarning = "";
+    public string RecoveryWarning => upgradeRecoveryWarning.Length > 0 ? upgradeRecoveryWarning : RecoveryQueue.Warning;
+    bool lastBatteryPaused;
+    int lastIntervalScale = 1;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     const int MaxCachedImages = 16;
     readonly Dictionary<Guid, Widget> widgets = [];
@@ -38,8 +40,11 @@ internal sealed class Workspace : IDisposable
         Directory.CreateDirectory(folder);
         Recovery = new RecoveryFiles(folder);
         Store = new Store(Path.Combine(folder, "board.sqlite"), new LocalProtection());
+        RecoveryQueue = new RecoveryCoordinator((o, w) => Store.Export(o, w), Recovery.Save, Diagnostics);
         Renderer = new Renderer(Path.Combine(folder, "Browser"), Diagnostics);
         Options = Store.Settings();
+        lastBatteryPaused = BatteryPaused;
+        lastIntervalScale = IntervalScale;
         foreach (var widget in Store.Widgets())
         {
             widget.Check();
@@ -63,44 +68,18 @@ internal sealed class Workspace : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException or InvalidDataException)
             {
-                RecoveryWarning = "복구용 백업을 만들 수 없어 데이터 형식 전환을 보류했습니다.";
+                upgradeRecoveryWarning = "복구용 백업을 만들 수 없어 데이터 형식 전환을 보류했습니다.";
             }
         }
         timer.Tick += (_, _) => Tick();
     }
     void SaveRecovery(bool nonFatal = false)
     {
-        try
-        {
-            Recovery.Save(Store.Export(Options, Widgets));
-            RecoveryWarning = "";
-        }
-        catch (Exception ex) when (nonFatal && ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
-        {
-            Diagnostics.Record("recovery", ex.GetType().Name);
-            RecoveryWarning = "복구용 자동 백업을 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요.";
-        }
+        RecoveryQueue.SaveNow(Options, Widgets.ToArray(), nonFatal);
+        if (RecoveryQueue.Warning.Length == 0)
+            upgradeRecoveryWarning = "";
     }
-    void SaveRecoveryAsync()
-    {
-        var snapshotOptions = Options;
-        var snapshotWidgets = Widgets.ToArray();
-        recoveryTask = Task.Run(async () =>
-        {
-            await recoveryLock.WaitAsync();
-            try
-            {
-                Recovery.Save(Store.Export(snapshotOptions, snapshotWidgets));
-                RecoveryWarning = "";
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
-            {
-                Diagnostics.Record("recovery", ex.GetType().Name);
-                RecoveryWarning = "복구용 자동 백업을 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요.";
-            }
-            finally { recoveryLock.Release(); }
-        });
-    }
+    void SaveRecoveryAsync() => RecoveryQueue.Schedule(Options, Widgets.ToArray());
     public void Start()
     {
         timer.Start();
@@ -149,8 +128,10 @@ internal sealed class Workspace : IDisposable
     public bool IsBusy(Guid id) => busy.Contains(id);
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
-    static bool IsOnBattery()
+    bool IsOnBattery()
     {
+        if (BatteryProbe != null)
+            return BatteryProbe();
         try
         {
             return System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Offline;
@@ -160,6 +141,28 @@ internal sealed class Workspace : IDisposable
     public bool BatteryPaused => Options.Battery == BatteryPolicy.PauseOnBattery && IsOnBattery();
     int IntervalScale => Options.Battery == BatteryPolicy.SlowOnBattery && IsOnBattery() ? 2 : 1;
     bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
+    public void OnPowerStatusChanged()
+    {
+        if (closed)
+            return;
+        var pausedNow = BatteryPaused;
+        var scaleNow = IntervalScale;
+        var wasPaused = lastBatteryPaused;
+        var changed = pausedNow != lastBatteryPaused || scaleNow != lastIntervalScale;
+        lastBatteryPaused = pausedNow;
+        lastIntervalScale = scaleNow;
+        if (!changed)
+            return;
+        Diagnostics.Record("power", pausedNow ? "battery_paused" : scaleNow > 1 ? "battery_slow" : "ac_power");
+        var now = DateTimeOffset.UtcNow;
+        if (wasPaused && !pausedNow)
+            lastTick = now;
+        foreach (var id in widgets.Keys.ToArray())
+            Changed?.Invoke(id);
+        if (!pausedNow)
+            _ = Refresh(widgets.Values.Where(w => Next(w) <= now));
+        PlanNextTick();
+    }
     public DateTimeOffset? Next(Widget w) => CanSchedule(w) ? Schedule.Next(w, Last(w.Id), IntervalScale) : null;
     public Task RefreshGroup(string group) => Refresh(widgets.Values.Where(w => w.Group == group && CanSchedule(w)));
     public void ToggleGroup(string group, bool pause)
@@ -190,6 +193,8 @@ internal sealed class Workspace : IDisposable
         SaveRecovery();
         Store.Save(next);
         Options = next;
+        lastBatteryPaused = BatteryPaused;
+        lastIntervalScale = IntervalScale;
         SettingsChanged?.Invoke();
         PlanNextTick();
     }
@@ -265,16 +270,9 @@ internal sealed class Workspace : IDisposable
     }
     void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true, DateTimeOffset? confirmSince = null)
     {
-        if (widgets.TryGetValue(w.Id, out var previous) && previous != w && (invalidate || !layoutSaved))
-        {
-            if (invalidate)
-                SaveRecovery();
-            else
-            {
-                SaveRecoveryAsync();
-                layoutSaved = true;
-            }
-        }
+        bool configChanged = widgets.TryGetValue(w.Id, out var previous) && previous != w;
+        if (configChanged && invalidate)
+            SaveRecovery();
         Store.Save(w, observation, history, confirmSince);
         if (invalidate)
             Invalidate(w.Id);
@@ -286,6 +284,8 @@ internal sealed class Workspace : IDisposable
             if (imageCache.TryGetValue(w.Id, out var cached) && cached.Hash != (stripped.Last?.ImageHash ?? ""))
                 ReleaseWidgetImage(w.Id);
         }
+        if (configChanged && !invalidate)
+            SaveRecoveryAsync();
         if (invalidate)
             PlanNextTick();
         Changed?.Invoke(w.Id);
@@ -325,17 +325,12 @@ internal sealed class Workspace : IDisposable
                 updated.Add(w with { Layout = position });
         if (updated.Count == 0)
             return;
-        if (!layoutSaved)
-        {
-            SaveRecoveryAsync();
-            layoutSaved = true;
-        }
         Store.SaveBatch(updated);
         foreach (var w in updated)
-        {
             widgets[w.Id] = w;
+        SaveRecoveryAsync();
+        foreach (var w in updated)
             Changed?.Invoke(w.Id);
-        }
     }
     public IEnumerable<Widget> Trash => trash.Values.OrderByDescending(w => w.RemovedAt);
     public void Delete(Guid id)
@@ -435,10 +430,12 @@ internal sealed class Workspace : IDisposable
         var now = DateTimeOffset.UtcNow;
         if (now - lastTick > TimeSpan.FromSeconds(35))
         {
+            var scale = IntervalScale;
+            var batteryPaused = BatteryPaused;
             foreach (var w in widgets.Values.ToArray())
             {
                 var state = Last(w.Id);
-                var recovered = Paused(w) ? state : Schedule.AfterInterruption(w, state, now);
+                var recovered = Paused(w) ? state : Schedule.AfterInterruption(w, state, now, scale, batteryPaused);
                 if (recovered != state)
                 {
                     observations[w.Id] = recovered;
@@ -463,9 +460,11 @@ internal sealed class Workspace : IDisposable
         var available = widgets.Values.Where(CanSchedule).ToArray();
         var now = DateTimeOffset.UtcNow;
         lastTick = now;
+        var scale = IntervalScale;
+        var batteryPaused = BatteryPaused;
         foreach (var w in available)
         {
-            observations[w.Id] = Schedule.AfterInterruption(w, Last(w.Id), now);
+            observations[w.Id] = Schedule.AfterInterruption(w, Last(w.Id), now, scale, batteryPaused);
             if (!busy.Contains(w.Id))
                 continue;
             Invalidate(w.Id);
@@ -664,9 +663,7 @@ internal sealed class Workspace : IDisposable
         wakeWait?.Dispose();
         foreach (var source in pending.Values.Distinct().ToArray())
             source.Cancel();
-        try
-        { recoveryTask.Wait(TimeSpan.FromSeconds(2)); }
-        catch (Exception) { }
+        RecoveryQueue.Dispose();
         Renderer.Dispose();
         Store.Dispose();
     }

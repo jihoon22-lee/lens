@@ -21,6 +21,9 @@ internal static class ContractTests
             Check(!Wire.SamePage(w.Url, w.Url + "?id=987"));
             Check(!Wire.SamePage(w.Url, w.Url + "#other"));
             Check(Wire.SamePage(w.Url, "https://EXAMPLE.test:443/tickets"));
+            Check(Wire.SamePage(w.Url, "https://example.test/tickets/"));
+            Check(Wire.SamePage(w.Url, "https://example.test/tickets#"));
+            Check(!Wire.SamePage("https://example.test/tickets", "https://example.test/tickets/details"));
         });
         suite.Run("cross-language camel case contract", () =>
         {

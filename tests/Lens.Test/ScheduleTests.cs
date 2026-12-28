@@ -58,6 +58,11 @@ internal static class ScheduleTests
             Check(!night.IsActive(new DateTime(2026, 12, 22, 12, 0, 0)));
             // Battery 2x slowdown multiplier
             Equal(Now.AddMinutes(10), Schedule.Next(w, Start, intervalMultiplier: 2));
+            // SlowOnBattery at 8 minutes (due at 10) must NOT mark a false observation gap.
+            Check(Schedule.AfterInterruption(w, Start, Now.AddMinutes(8), intervalMultiplier: 2).MissedFrom == null);
+            Check(Schedule.AfterInterruption(w, Start, Now.AddMinutes(12), intervalMultiplier: 2).MissedFrom == Now.AddMinutes(10));
+            // PauseOnBattery must NEVER mark an observation gap while intentionally suspended.
+            Check(Schedule.AfterInterruption(w, Start, Now.AddHours(3), intervalMultiplier: 1, batteryPaused: true).MissedFrom == null);
         });
     }
 }
