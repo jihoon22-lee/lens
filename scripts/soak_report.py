@@ -48,6 +48,9 @@ def report(path, minutes=None):
         "failures": last["failed"],
         "pageLoads": last["Navigations"],
         "captures": last.get("Captures"),
+        "blobsWritten": last.get("blobsWritten"),
+        "blobsReused": last.get("blobsReused"),
+        "dbPeakKiB": round(max(row.get("dbBytes", 0) for row in rows) / 1024, 2) if "dbBytes" in last else None,
         "maxSurfaces": last["PeakSurfaces"],
         "maxBrowserProcesses": last["peakBrowsers"],
         "maxRendererProcesses": last["peakRenderers"],
@@ -70,6 +73,8 @@ def compare(current, baseline):
     return {
         "capturesDelta": delta("captures"),
         "pageLoadsDelta": delta("pageLoads"),
+        "blobsWrittenDelta": delta("blobsWritten"),
+        "dbPeakDeltaKiB": delta("dbPeakKiB"),
         "cycleP95DeltaSeconds": delta("cycleP95Seconds"),
         "idleMedianDeltaMiB": delta("idleMedianMiB"),
         "processSumPeakDeltaMiB": delta("processSumPeakMiB"),
@@ -79,16 +84,45 @@ def compare(current, baseline):
     }
 
 
+def check_budget(item, max_lag_p95_ms=250.0, max_browsers=1, max_surfaces=2):
+    violations = []
+    if item["failures"] > 0:
+        violations.append(f"failures={item['failures']} > 0")
+    if item["maxBrowserProcesses"] > max_browsers:
+        violations.append(f"maxBrowserProcesses={item['maxBrowserProcesses']} > {max_browsers}")
+    if item["maxSurfaces"] > max_surfaces:
+        violations.append(f"maxSurfaces={item['maxSurfaces']} > {max_surfaces}")
+    lag = item.get("dispatcherLagP95Ms")
+    if isinstance(lag, (int, float)) and lag > max_lag_p95_ms:
+        violations.append(f"dispatcherLagP95Ms={lag} > {max_lag_p95_ms}")
+    return {"passed": not violations, "violations": violations}
+
+
 if __name__ == "__main__":
+    import sys
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--minutes", type=int, help="compare the first N minutes of each run")
     parser.add_argument("--baseline", type=Path, help="compare each report against a baseline jsonl run")
+    parser.add_argument("--budget", action="store_true", help="enforce soak quality and latency budgets")
+    parser.add_argument("--max-lag-p95", type=float, default=250.0, help="maximum allowed UI dispatcher p95 lag in ms")
+    parser.add_argument("--max-browsers", type=int, default=1, help="maximum allowed WebView2 browser processes")
+    parser.add_argument("--max-surfaces", type=int, default=2, help="maximum allowed concurrent render surfaces")
     args = parser.parse_args()
     reports = [report(path, args.minutes) for path in args.paths]
+    failed_budget = False
+    if args.budget:
+        for item in reports:
+            verdict = check_budget(item, args.max_lag_p95, args.max_browsers, args.max_surfaces)
+            item["budget"] = verdict
+            if not verdict["passed"]:
+                failed_budget = True
     if args.baseline:
         base = report(args.baseline, args.minutes)
         output = [{"baseline": base, "current": item, "delta": compare(item, base)} for item in reports]
         print(json.dumps(output, indent=2))
     else:
         print(json.dumps(reports, indent=2))
+    if failed_budget:
+        sys.exit(1)

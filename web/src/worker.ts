@@ -95,7 +95,7 @@ async function forward(m: Pick, s: chrome.runtime.MessageSender) {
           (globalThis as typeof globalThis & { checkLens?: () => boolean }).checkLens?.() === true,
         ] as const,
     })
-    const view = r.result
+    const view = r?.result
     if (!view || view[0] !== m.url || view[5] !== 'visible') return 'tab'
     if (
       view[1] !== w ||

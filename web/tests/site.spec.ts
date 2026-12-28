@@ -2,11 +2,12 @@ import { test, expect } from '@playwright/test'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 
-for (const [width, height] of [
+const viewports: readonly (readonly [number, number])[] = [
   [360, 800],
   [768, 1024],
   [1440, 960],
-]) {
+]
+for (const [width, height] of viewports) {
   test('guide and privacy page fit the viewport at ' + width + 'px', async ({ page }) => {
     const failures: string[] = []
     page.on('pageerror', (e) => failures.push(e.message))

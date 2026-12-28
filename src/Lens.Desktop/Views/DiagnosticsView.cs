@@ -24,15 +24,28 @@ internal static class DiagnosticsView
         Tile("영역 캡처", renderer.Captures, "Accent");
 
         var live = Col(Txt("위젯과 갱신", 16, "Ink", true).Marg(bottom: 12), summary);
-        void Item(string label, int value)
+        void Item(string label, string value)
         {
-            live.Children.Add(Line(Txt(label, 13, "Soft"), right: Txt(value.ToString("N0"), 14, "Ink", true)).Marg(top: 9));
+            live.Children.Add(Line(Txt(label, 13, "Soft"), right: Txt(value, 14, "Ink", true)).Marg(top: 9));
         }
-        Item("직접 갱신 전용", widgets.Count(w => w.DirectOnly));
-        Item("일시정지", widgets.Count(space.Paused));
-        Item("네트워크 재시도 대기", widgets.Count(w => space.Last(w.Id).NetworkFailures > 0 && space.Next(w).HasValue));
-        Item("동시 갱신 창 최댓값", renderer.PeakSurfaces);
-        Item("생성한 갱신 창 수 (풀 재사용)", renderer.SurfaceCreations);
+        var totalBlobs = storage.BlobsWritten + storage.BlobsReused;
+        var reuseRate = totalBlobs > 0 ? $"{100.0 * storage.BlobsReused / totalBlobs:F0}% ({storage.BlobsReused:N0}/{totalBlobs:N0})" : "—";
+        var allDurations = renderer.RefreshDurationsMs().Concat(space.Feeds.RefreshDurationsMs()).OrderBy(x => x).ToArray();
+        var latencyText = allDurations.Length > 0
+            ? $"평균 {allDurations.Average():F0} ms · P95 {allDurations[(int)Math.Ceiling(0.95 * allDurations.Length) - 1]:N0} ms"
+            : "—";
+        static string FormatBytes(long bytes) => bytes >= 1024 * 1024
+            ? $"{bytes / (1024.0 * 1024.0):F2} MB"
+            : $"{bytes / 1024.0:F1} KB";
+        Item("직접 갱신 전용", widgets.Count(w => w.DirectOnly).ToString("N0"));
+        Item("일시정지", widgets.Count(space.Paused).ToString("N0"));
+        Item("네트워크 재시도 대기", widgets.Count(w => space.Last(w.Id).NetworkFailures > 0 && space.Next(w).HasValue).ToString("N0"));
+        Item("초경량 피드 갱신 (무브라우저)", space.Feeds.Refreshes.ToString("N0"));
+        Item("동시 갱신 창 최댓값 / 생성 수", $"{renderer.PeakSurfaces:N0} / {renderer.SurfaceCreations:N0}");
+        Item("CDP 프로토콜 호출 합계", renderer.CdpCalls.ToString("N0"));
+        Item("최근 갱신 소요 시간", latencyText);
+        Item("이미지 블롭 재사용 절감률", reuseRate);
+        Item("로컬 저장소 크기 (DB + WAL)", FormatBytes(storage.DatabaseBytes()));
 
         var data = Col(Txt("저장소와 복구", 16, "Ink", true));
         if (storage.UnreadableCount > 0)
@@ -52,7 +65,10 @@ internal static class DiagnosticsView
             catch (Exception) { Warn(owner, "복구 폴더에 접근할 수 없습니다."); }
         }, glyph: "\uE8B7");
         open.IsEnabled = Directory.Exists(space.Recovery.DirectoryPath);
-        data.Children.Add(Row(open.Marg(right: 8), Btn("백업 복원", () => SettingsView.Restore(owner, shell, redraw), glyph: "\uE777")).Marg(top: 12));
+        data.Children.Add(Row(
+            open.Marg(right: 8),
+            Btn("저장소 정리", () => { storage.Maintain(); redraw(); }, glyph: "\uE74D").Marg(right: 8),
+            Btn("백업 복원", () => SettingsView.Restore(owner, shell, redraw), glyph: "\uE777")).Marg(top: 12));
 
         var events = Col(Txt("최근 시스템 이벤트", 16, "Ink", true),
             Txt("오류 범주와 시각만 보관합니다. 주소·위젯 이름·웹 내용은 기록하지 않습니다.", 12, "Muted", wrap: true).Marg(top: 6));

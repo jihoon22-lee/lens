@@ -4,7 +4,6 @@ using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 using Microsoft.Win32;
 using Win = Lens.Desktop.Platform.Windows;
-using Lens.Desktop.Browser;
 using Lens.Desktop.Views;
 using static Lens.Desktop.Views.Ui;
 
@@ -12,18 +11,20 @@ namespace Lens.Desktop;
 
 internal sealed class Shell : IDisposable
 {
-    readonly string folder;
     readonly Dictionary<Guid, WidgetWindow> windows = [];
     readonly Dictionary<string, GroupBoardWindow> boards = new(StringComparer.Ordinal);
     readonly Forms.NotifyIcon? tray;
     readonly Platform.ToastNotifier? toast;
     readonly HwndSource? receiver;
     readonly ManagerWindow manager;
+    readonly InboxImporter inbox;
     public Workspace Space { get; }
+    internal ManagerWindow Manager => manager;
+    internal bool IsDisposed => disposed;
     public int Count => windows.Count;
     public bool ShortcutRegistered { get; private set; }
     uint boundModifiers, boundKey;
-    bool hidden, peeking, editingInbox, inboxQueued, disposed;
+    bool hidden, peeking, disposed;
     Guid? lastAlert;
     public bool IsHidden => hidden;
     public bool IsPeeking => peeking;
@@ -32,8 +33,8 @@ internal sealed class Shell : IDisposable
     internal Shell(string directory, bool system = true)
     {
         hidden = !system;
-        folder = directory;
         Space = new Workspace(directory);
+        inbox = new InboxImporter(this, directory);
         Theme(Space.Options.Theme);
         if (system)
         {
@@ -107,6 +108,7 @@ internal sealed class Shell : IDisposable
         else if (w != null && !reselect)
             _ = Space.RefreshSiteAuthFailures(browser.VisitedUrl ?? w.Url);
     }
+    internal void ConfirmAdded(Guid id) => Added(id);
     void Added(Guid id)
     {
         if (Space.Find(id) is not { } created)
@@ -331,84 +333,7 @@ internal sealed class Shell : IDisposable
         manager.ScheduleRefresh();
     }
 
-    public ContextMenu Actions(Widget w)
-    {
-        var id = w.Id;
-        var menu = new ContextMenu { FontSize = 13 };
-        bool compact = w.Compact && w.Target.Kind != "area";
-        MenuItem Add(string text, Action action, bool? flag = null, MenuItem? parent = null)
-        {
-            var item = new MenuItem { Header = text, IsChecked = flag ?? false, IsCheckable = flag != null };
-            item.Click += (_, e) => { if (ReferenceEquals(e.Source, item)) action(); };
-            if (parent != null)
-                parent.Items.Add(item);
-            else
-                menu.Items.Add(item);
-            return item;
-        }
-        void Layout(Func<Position, Position> change)
-        {
-            if (Space.Find(id) is { } item)
-                Space.Layout(id, change(item.Layout));
-        }
-        void EditState(Func<Widget, Widget> change)
-        {
-            if (Space.Find(id) is { } item)
-                Space.AddOrEdit(change(item));
-        }
-        if (w.Source == SourceKind.Web)
-            Add("원본 위치 열기", () => OpenSource(id));
-        Add("위젯 설정", () => Edit(id));
-        if (w.Source == SourceKind.Web && w.Target.Kind != "area")
-            Add(compact ? "원본 모양으로 보기" : "간결하게 보기", () => EditState(x => x with { Compact = !compact }));
-        Add("변경 기록", () => History(id));
-        if (w.Target.Kind == "value" || w.Rule.HasCellTarget)
-            Add("추이 분석 (90일)", () => Trend(id));
-        Add(w.DirectOnly ? "Chrome에서 갱신" : "지금 갱신", () => Refresh(id));
-        if (!w.DirectOnly)
-            Add(w.Paused ? "자동 갱신 재개" : "자동 갱신 일시정지", () => EditState(x => x with { Paused = !x.Paused }));
-        menu.Items.Add(new Separator());
-        Add(w.Layout.Hidden ? "위젯 표시" : "위젯 숨기기", () => Layout(p => p with { Hidden = !p.Hidden }));
-        Add("항상 위", () => Layout(p => p with { Top = !p.Top }), w.Layout.Top);
-        Add("배치 잠금", () => Layout(p => p with { Locked = !p.Locked }), w.Layout.Locked);
-        if (!compact && w.Source == SourceKind.Web)
-            Add("제목바 표시", () => EditState(x => x with { Style = x.Style with { ShowHeader = !x.Style.ShowHeader } }), w.Style.ShowHeader);
-        if (w.Target.Kind == "area")
-            Add("비율 유지", () => EditState(x => x with { Style = x.Style with { LockAspect = !x.Style.LockAspect } }), w.Style.LockAspect);
-        Add("마우스 클릭 통과", () =>
-        {
-            if (!w.Layout.PassThrough)
-            {
-                Manage();
-                if (!Ask(manager, "위젯을 클릭해도 아래 창으로 전달됩니다. 관리 화면의 더 보기에서 해제할 수 있습니다. 켤까요?"))
-                    return;
-            }
-            Layout(p => p with { PassThrough = !p.PassThrough });
-        }, w.Layout.PassThrough);
-        var opacity = Add("불투명도", () => { });
-        foreach (var f in new[] { 1.0, 0.9, 0.75, 0.55, 0.35 })
-            Add($"{f:P0}", () => Layout(p => p with { Opacity = f }), Math.Abs(w.Layout.Opacity - f) < 0.001, opacity);
-        if (!compact && w.Source == SourceKind.Web)
-        {
-            var z = Add("확대 · 축소", () => { });
-            foreach (var f in new[] { 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4 })
-                Add($"{f:P0}", () => Layout(p => p with { Zoom = f }), Math.Abs(w.Layout.Zoom - f) < 0.001, z);
-        }
-        menu.Items.Add(new Separator());
-        if (w.Source == SourceKind.Web)
-            Add("영역 다시 선택", () => Browse(w.Url, w, true));
-        Add("위젯 복제", () => { if (Space.Find(id) is { } source) Added(Space.Duplicate(source)); });
-        Add("위젯 삭제…", () =>
-        {
-            Manage();
-            if (Ask(manager, "‘" + w.Name + "’ 위젯을 휴지통으로 옮길까요? 갱신이 중단되고 기록과 배치는 보존됩니다.", danger: true, confirmLabel: "휴지통으로 이동"))
-            {
-                Space.Delete(w.Id);
-                manager.ShowUndo(w);
-            }
-        });
-        return menu;
-    }
+    public ContextMenu Actions(Widget w) => WidgetMenuBuilder.Build(this, w);
 
     nint Messages(nint h, int msg, nint w, nint l, ref bool handled)
     {
@@ -493,68 +418,7 @@ internal sealed class Shell : IDisposable
         manager.ScheduleRefresh();
     }
 
-    public void ProcessInbox()
-    {
-        var dir = Path.Combine(folder, "inbox");
-        if (disposed || !Directory.Exists(dir))
-            return;
-        if (editingInbox)
-        {
-            inboxQueued = true;
-            return;
-        }
-        editingInbox = true;
-        try
-        {
-            foreach (string file in Directory.EnumerateFiles(dir, "*.clip").OrderBy(File.GetCreationTimeUtc))
-            {
-                try
-                {
-                    if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _))
-                        continue;
-                    if (new FileInfo(file).Length > 12 * 1024 * 1024)
-                        throw new InvalidDataException();
-                    var json = new LocalProtection().Open(File.ReadAllBytes(file));
-                    var clip = JsonSerializer.Deserialize<ImportClip>(json, Wire.Json);
-                    if (clip?.Valid() != true)
-                        throw new InvalidDataException();
-                    var sample = Images.Make(clip.Reading, clip.Image);
-                    Manage();
-                    var matches = Space.Widgets.Where(w => w.Url == clip.Url && w.DirectOnly && w.Target.Kind == clip.Anchor.Kind).ToList();
-                    var editor = matches.Count == 0 ? null : new ImportChoice(matches, clip, sample) { Owner = manager };
-                    if (editor == null || editor.ShowDialog() == true)
-                    {
-                        var edit = editor?.Update;
-                        if (EditorWindow.Preview(manager, Space, clip.Url, clip.CheckedTarget, sample, edit, true, edit != null) is { } saved && edit == null)
-                            Added(saved);
-                    }
-                    File.Delete(file);
-                }
-                catch (Exception)
-                {
-                    // Quarantine only a recognized inbox file. Never loop an unreadable
-                    // item through the editor on every subsequent app start.
-                    try
-                    {
-                        if (File.Exists(file))
-                            File.Move(file, file + ".unreadable");
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                    Warn(manager, "전송된 조각을 열 수 없습니다. Chrome에서 다시 선택하세요.");
-                }
-            }
-        }
-        finally
-        {
-            editingInbox = false;
-            if (inboxQueued && !disposed)
-            {
-                inboxQueued = false;
-                Application.Current.Dispatcher.BeginInvoke(ProcessInbox);
-            }
-        }
-    }
+    public void ProcessInbox() => inbox.Process();
 
     public void Quit()
     {

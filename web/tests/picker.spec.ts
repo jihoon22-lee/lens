@@ -35,7 +35,7 @@ test('changes in the right labeled card survive reorder; missing labels are not 
       '<div>ad</div><article><h2>Car</h2><span>20</span></article><article><h2>Train</h2><span>12</span></article>'
   })
   expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '12' } })
-  await page.evaluate(() => document.querySelectorAll('article')[1].remove())
+  await page.evaluate(() => document.querySelectorAll('article')[1]!.remove())
   expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
 })
 test('match both the row key and heading even if the order changes', async ({ page }) => {
@@ -112,7 +112,7 @@ test('the identity column may move on either side of the selected cell', async (
         '<tr><th>상태</th><th>이름</th></tr><tr><td>제주</td><td>다른 행</td></tr><tr><td>마감</td><td>제주</td></tr>'),
   )
   expect(await resolve(page, anchor)).toMatchObject({ reading: { text: '마감' } })
-  await page.evaluate(() => (document.querySelectorAll('th')[1].textContent = '상태'))
+  await page.evaluate(() => (document.querySelectorAll('th')[1]!.textContent = '상태'))
   expect(await resolve(page, anchor)).toEqual({ error: 'missing' })
 })
 test('class and wrapper hints distinguish repeated components; loading placeholders are not readings', async ({
@@ -295,7 +295,7 @@ test('select and re-resolve an ARIA grid table and reject duplicate ARIA headers
   ])
   await page.evaluate(() => {
     const cells = document.querySelectorAll('[role="columnheader"]')
-    cells[1].textContent = 'Room'
+    cells[1]!.textContent = 'Room'
   })
   const bad = await page.evaluate((a) => window.LensPick.resolve(a, false, true), anchor)
   expect(bad).toEqual({ error: 'schema' })
