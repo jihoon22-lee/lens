@@ -29,12 +29,20 @@ async function encode(blob: Blob) {
 // capture and revalidate the tab, document and selection after waiting.
 let captureQueue = Promise.resolve()
 let lastCapture = 0
-function capture(windowId: number, current: () => Promise<boolean | undefined>, moved: string) {
+type CaptureCheck = 'ok' | 'tab' | 'scroll' | 'changed'
+const captureErrors: Record<Exclude<CaptureCheck, 'ok'>, string> = {
+  tab: '캡처 중 다른 탭으로 전환되었거나 주소가 바뀌었습니다. 다시 선택해 주세요.',
+  scroll: '캡처 중 화면 크기나 스크롤 위치가 바뀌었습니다. 다시 선택해 주세요.',
+  changed: '캡처 중 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.',
+}
+
+function capture(windowId: number, current: () => Promise<CaptureCheck>) {
   const work = captureQueue.then(async () => {
     for (let attempt = 0; ; attempt++) {
       const wait = 550 - (Date.now() - lastCapture)
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 550)))
-      if (!(await current())) throw Error(moved)
+      const state = await current()
+      if (state !== 'ok') throw Error(captureErrors[state])
       lastCapture = Date.now()
       try {
         return await chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
@@ -71,9 +79,9 @@ async function forward(m: Pick, s: chrome.runtime.MessageSender) {
   if (x < 0 || y < 0 || x + width > w || y + height > h || width * height > 6000000)
     throw Error('화면에 보이는 부분을 드래그하세요.')
   // The original tab must remain the visible document on both sides of capture.
-  const ownsPage = async () => {
+  const ownsPage = async (): Promise<CaptureCheck> => {
     const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
-    if (current?.id !== tab.id || current?.url !== m.url) return false
+    if (current?.id !== tab.id || current?.url !== m.url) return 'tab'
     const [r] = await chrome.scripting.executeScript({
       target: { tabId: tab.id!, documentIds: [s.documentId!] },
       func: () =>
@@ -88,20 +96,19 @@ async function forward(m: Pick, s: chrome.runtime.MessageSender) {
         ] as const,
     })
     const view = r.result
-    return (
-      view &&
-      view[0] === m.url &&
-      view[1] === w &&
-      view[2] === h &&
-      view[3] + x === m.result.reading.clip.x &&
-      view[4] + y === m.result.reading.clip.y &&
-      view[5] === 'visible' &&
-      view[6]
+    if (!view || view[0] !== m.url || view[5] !== 'visible') return 'tab'
+    if (
+      view[1] !== w ||
+      view[2] !== h ||
+      view[3] + x !== m.result.reading.clip.x ||
+      view[4] + y !== m.result.reading.clip.y
     )
+      return 'scroll'
+    return view[6] ? 'ok' : 'changed'
   }
-  const moved = '탭이나 선택한 내용이 바뀌었습니다. 다시 선택해 주세요.'
-  const screenshot = await capture(tab.windowId, ownsPage, moved)
-  if (!(await ownsPage())) throw Error(moved)
+  const screenshot = await capture(tab.windowId, ownsPage)
+  const afterState = await ownsPage()
+  if (afterState !== 'ok') throw Error(captureErrors[afterState])
   const source = await createImageBitmap(await (await fetch(screenshot)).blob())
   const kx = source.width / w,
     ky = source.height / h

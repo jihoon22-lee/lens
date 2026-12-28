@@ -330,3 +330,25 @@ test('live picker HUD indicates auto-refresh readiness before preview', async ({
   expect(hudOk).toBe(true)
   await page.keyboard.press('Escape')
 })
+
+test('hidden or offscreen password inputs do not trigger auth error while visible login inputs do', async ({
+  page,
+}) => {
+  await start(
+    page,
+    `<article><h2>Seats</h2><span id="ok">18</span></article>
+     <div style="opacity:0"><input type="password" value="hidden-modal"></div>
+     <input type="password" style="position:fixed;left:-2000px;top:10px" value="offscreen">`,
+  )
+  await page.locator('#ok').click()
+  const { anchor } = await finish(page)
+  const ok = await page.evaluate((a) => window.LensPick.resolve(a, false, true, true), anchor)
+  expect(ok).toMatchObject({ reading: { text: '18' } })
+  await page.evaluate(() => {
+    const visible = document.createElement('input')
+    visible.type = 'password'
+    document.body.appendChild(visible)
+  })
+  const auth = await page.evaluate((a) => window.LensPick.resolve(a, false, true, true), anchor)
+  expect(auth).toEqual({ error: 'auth' })
+})

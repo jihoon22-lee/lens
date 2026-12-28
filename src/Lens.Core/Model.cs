@@ -26,7 +26,11 @@ public static class Wire
             return false;
         var original = new Uri(a);
         var current = new Uri(b);
-        return original.PathAndQuery == current.PathAndQuery && original.Fragment == current.Fragment;
+        static string NormalizePath(string path) => path.Length > 1 ? path.TrimEnd('/') : path;
+        static string NormalizeFragment(string fragment) => fragment == "#" ? "" : fragment;
+        return NormalizePath(original.AbsolutePath) == NormalizePath(current.AbsolutePath) &&
+            original.Query == current.Query &&
+            NormalizeFragment(original.Fragment) == NormalizeFragment(current.Fragment);
     }
 }
 

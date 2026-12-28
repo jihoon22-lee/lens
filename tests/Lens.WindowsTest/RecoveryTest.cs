@@ -15,7 +15,7 @@ internal static class RecoveryTest
 {
     internal enum Page
     {
-        Late, Duplicate, SignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
+        Late, Duplicate, SignIn, HiddenSignIn, Redirect, Unavailable, Offline, Ready, SetPreference, CheckPreference
     }
 
     // Only a temporary local page. No connection to the user's site or browser profile.
@@ -83,6 +83,9 @@ internal static class RecoveryTest
                                 break;
                             case Page.SignIn:
                                 html = "<input type=password>" + html;
+                                break;
+                            case Page.HiddenSignIn:
+                                html = "<div style='opacity:0'><input type=password></div><input type=password style='position:fixed;left:-2000px;top:10px'><span id='seats'>42</span>";
                                 break;
                             case Page.Unavailable:
                                 status = "503 Service Unavailable";
@@ -328,6 +331,35 @@ internal static class RecoveryTest
             }
             if (resumed.Last(widget.Id).Error != "" || !resumed.Diagnostics.Snapshot().Any(e => e.Category == "power" && e.Code == "wake_resume"))
                 throw new Exception("wake recovery or diagnostic event missing");
+            site.Mode = Page.HiddenSignIn;
+            await resumed.RefreshOne(widget);
+            if (resumed.Last(widget.Id).Error != "" || resumed.Last(widget.Id).Last?.Reading.Text != "42")
+                throw new Exception("offscreen or transparent password input caused false auth failure: " + resumed.Last(widget.Id).Error);
+            bool onBattery = false;
+            resumed.BatteryProbe = () => onBattery;
+            resumed.Configure(resumed.Options with { Battery = BatteryPolicy.PauseOnBattery });
+            onBattery = true;
+            resumed.OnPowerStatusChanged();
+            if (!resumed.BatteryPaused || resumed.Next(widget) != null ||
+                !resumed.Diagnostics.Snapshot().Any(e => e.Category == "power" && e.Code == "battery_paused"))
+                throw new Exception("power status change to battery pause did not take effect");
+            onBattery = false;
+            resumed.OnPowerStatusChanged();
+            if (resumed.BatteryPaused || !resumed.Diagnostics.Snapshot().Any(e => e.Category == "power" && e.Code == "ac_power"))
+                throw new Exception("power status change back to AC did not restore scheduling");
+            // Rapid layout edits coalesce through RecoveryCoordinator and flush on Dispose.
+            for (int step = 0; step < 5; step++)
+                resumed.Layout(widget.Id, resumed.Find(widget.Id)!.Layout with { X = 100 + step * 10 });
+        }
+        using (var afterDispose = new Workspace(folder))
+        {
+            if (afterDispose.Find(widget.Id)?.Layout.X != 140)
+                throw new Exception("final layout was not persisted");
+            var backups = Directory.GetFiles(afterDispose.Recovery.DirectoryPath, "*.lensbackup")
+                .Select(path => afterDispose.Store.PreviewBackup(File.ReadAllBytes(path)))
+                .ToArray();
+            if (!backups.Any(b => b.Widgets.FirstOrDefault(w => w.Id == widget.Id)?.Layout.X == 140))
+                throw new Exception("coalesced recovery backup did not flush latest layout on dispose");
         }
         Console.WriteLine("Late content, background request policy, HTTP and network failures, redirects, sign-in, gap and alert recovery OK");
     }

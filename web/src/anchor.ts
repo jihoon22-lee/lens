@@ -55,7 +55,18 @@ export function visible(el: Element) {
 }
 export function hasPasswordField() {
   for (const el of document.querySelectorAll('input[type=password]')) {
-    if (el.getClientRects().length > 0 && visible(el)) return true
+    if (el.getClientRects().length === 0 || !visible(el)) continue
+    const r = el.getBoundingClientRect()
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) continue
+    let hiddenAncestor = false
+    for (let p: Element | null = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      const css = getComputedStyle(p)
+      if (css.opacity === '0' || css.visibility === 'hidden' || css.display === 'none') {
+        hiddenAncestor = true
+        break
+      }
+    }
+    if (!hiddenAncestor) return true
   }
   return false
 }

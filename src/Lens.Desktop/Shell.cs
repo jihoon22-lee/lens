@@ -400,6 +400,8 @@ internal sealed class Shell : IDisposable
     {
         if (e.Mode == PowerModes.Resume)
             Application.Current?.Dispatcher.BeginInvoke(() => _ = Space.ResumeAfterWake());
+        else if (e.Mode == PowerModes.StatusChange)
+            Application.Current?.Dispatcher.BeginInvoke(Space.OnPowerStatusChanged);
     }
     void NetworkChanged(object? sender, NetworkAvailabilityEventArgs e)
     {
