@@ -158,6 +158,10 @@ internal static class UiTest
             throw new Exception("group show overwrote individual visibility");
         var count = space.Store.History(first.Id).Count;
         var last = space.Last(first.Id).Last!.Reading.Text;
+        if (space.Store.QueryMetrics(first.Id, DateTimeOffset.UtcNow.AddDays(-1)).Count != 10)
+            throw new Exception("expected 10 persisted metric points for numeric widget");
+        var populatedTrend = new TrendWindow(space, first);
+        populatedTrend.Close();
         space.Delete(first.Id);
         if (space.Find(first.Id) != null || !space.Trash.Any(w => w.Id == first.Id) ||
             space.Store.PreviewBackup(space.Store.Export()).Widgets.Any(w => w.Id == first.Id))
@@ -188,6 +192,12 @@ internal static class UiTest
             throw new Exception("widget mute failed");
         var xml = Lens.Desktop.Platform.ToastNotifier.BuildXml(meeting with { Name = "A & <B> \"C\"" }, "1 -> 2");
         System.Xml.Linq.XDocument.Parse(xml);
+        var silentXml = Lens.Desktop.Platform.ToastNotifier.BuildXml(meeting with { Rule = new Alert(AlertType.Change, Priority: AlertPriority.Silent) }, "1 -> 2");
+        if (!silentXml.Contains("audio silent=\"true\""))
+            throw new Exception("silent toast xml missing silent audio element");
+        System.Xml.Linq.XDocument.Parse(silentXml);
+        var trendWindow = new TrendWindow(space, first);
+        trendWindow.Close();
         var parsed = Lens.Desktop.Platform.ToastNotifier.ParseAction("mute:" + meeting.Id.ToString("N"));
         if (parsed?.Verb != Lens.Desktop.Platform.ToastVerb.MuteHour || parsed.WidgetId != meeting.Id)
             throw new Exception("toast action parse failed");

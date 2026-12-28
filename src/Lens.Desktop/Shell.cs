@@ -127,6 +127,13 @@ internal sealed class Shell : IDisposable
         Manage();
         manager.ShowHistory(id);
     }
+    public void Trend(Guid id)
+    {
+        if (Space.Find(id) is not { } w)
+            return;
+        Manage();
+        new TrendWindow(Space, w) { Owner = manager }.ShowDialog();
+    }
     public void Refresh(Guid id)
     {
         if (Space.Find(id) is not { } w)
@@ -312,6 +319,8 @@ internal sealed class Shell : IDisposable
         if (w.Target.Kind != "area")
             Add(compact ? "원본 모양으로 보기" : "간결하게 보기", () => EditState(x => x with { Compact = !compact }));
         Add("변경 기록", () => History(id));
+        if (w.Target.Kind == "value" || w.Rule.HasCellTarget)
+            Add("추이 분석 (90일)", () => Trend(id));
         Add(w.DirectOnly ? "Chrome에서 갱신" : "지금 갱신", () => Refresh(id));
         if (!w.DirectOnly)
             Add(w.Paused ? "자동 갱신 재개" : "자동 갱신 일시정지", () => EditState(x => x with { Paused = !x.Paused }));

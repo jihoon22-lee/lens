@@ -10,14 +10,18 @@ internal sealed class EditorWindow : Window
     readonly Observation state;
     readonly Snapshot? snapshot;
     readonly bool reset;
-    readonly TextBox name, group, minutes, limit, term, consecutive, cooldown, activeFrom, activeUntil;
-    readonly ComboBox mode, rule, sensitivity, cardStyle, accentColor;
-    readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled;
+    readonly TextBox name, group, minutes, limit, term, secondaryTerm, consecutive, cooldown, activeFrom, activeUntil;
+    readonly ComboBox mode, rule, combinator, secondaryRule, sensitivity, cardStyle, accentColor;
+    readonly ComboBox? targetRowBox, targetColBox;
+    readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled, silentAlert;
     readonly CheckBox[] dayBoxes = new CheckBox[7];
     readonly Border preview;
     readonly List<(int index, CheckBox box)> columns = [];
     readonly List<(string key, CheckBox box)> rowOptions = [];
-    readonly AlertType[] alerts;
+    readonly string[] targetRowKeys = [];
+    readonly string[] targetColNames = [];
+    AlertType[] alerts;
+    readonly AlertType[] secondaryAlerts;
     readonly TextBlock error;
     readonly Button save;
     bool previewMiniature;
@@ -72,13 +76,9 @@ internal sealed class EditorWindow : Window
                 Txt("비활성 시간대에는 자동 갱신을 쉬고 ‘예약 대기’로 표시됩니다.", 11, "Muted", wrap: true).Marg(top: 6)).Marg(top: 6)
         };
         scheduleExpander.SetResourceReference(ForegroundProperty, "Soft");
-        alerts = isArea ? [AlertType.None, AlertType.Change] : isList ?
-            [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.RowRemoved, AlertType.Appears, AlertType.Disappears] :
-            [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
-                AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Appears, AlertType.Disappears];
-        rule = Choice("변경 알림", alerts.Select(a => a switch
+        static string AlertLabel(AlertType a, bool areaMode) => a switch
         {
-            AlertType.Change => isArea ? "화면이 달라지면" : "내용이 바뀌면",
+            AlertType.Change => areaMode ? "화면이 달라지면" : "내용이 바뀌면",
             AlertType.NewRow => "새 행이 보이면",
             AlertType.RowRemoved => "행이 사라지면",
             AlertType.Appears => "문구가 나타나면",
@@ -90,10 +90,69 @@ internal sealed class EditorWindow : Window
             AlertType.DeltaAtLeast => "변화량이 기준 이상이면",
             AlertType.PercentChange => "변화율(%)이 기준 이상이면",
             _ => "알림 끄기"
-        }).ToArray(), Math.Max(0, Array.IndexOf(alerts, draft.Rule.Mode)));
+        };
+        AlertType[] AlertsFor(bool cellTargeted) => isArea
+            ? [AlertType.None, AlertType.Change]
+            : isList && !cellTargeted
+                ? [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.RowRemoved, AlertType.Appears, AlertType.Disappears]
+                : [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
+                    AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Appears, AlertType.Disappears];
+
+        UIElement? cellTargetExpander = null;
+        if (isList)
+        {
+            var sampleReading = state.Last?.Reading;
+            var headerCandidates = (sampleReading?.Headers.Length > 0 ? sampleReading.Headers : draft.Target.Headers)
+                .Where(h => !string.IsNullOrWhiteSpace(h))
+                .Concat(string.IsNullOrEmpty(draft.Rule.TargetColumn) ? Array.Empty<string>() : new[] { draft.Rule.TargetColumn })
+                .Distinct()
+                .ToArray();
+            var rowCandidates = (sampleReading?.Rows.Select(r => Comparison.RowKey(draft, sampleReading, r)).Where(k => k.Length > 0) ?? Array.Empty<string>())
+                .Concat(string.IsNullOrEmpty(draft.Rule.TargetRowKey) ? Array.Empty<string>() : new[] { draft.Rule.TargetRowKey })
+                .Distinct()
+                .Take(100)
+                .ToArray();
+            if (headerCandidates.Length > 0 && rowCandidates.Length > 0)
+            {
+                targetRowKeys = ["", .. rowCandidates];
+                targetColNames = ["", .. headerCandidates];
+                var rowLabels = new[] { "표 전체 (미사용)" }.Concat(rowCandidates).ToArray();
+                var colLabels = new[] { "표 전체 (미사용)" }.Concat(headerCandidates).ToArray();
+                targetRowBox = Choice("감시 행", rowLabels, Math.Max(0, Array.IndexOf(targetRowKeys, draft.Rule.TargetRowKey)));
+                targetColBox = Choice("감시 열", colLabels, Math.Max(0, Array.IndexOf(targetColNames, draft.Rule.TargetColumn)));
+                var exp = new Expander
+                {
+                    Header = "특정 행 · 열 숫자 감시  ·  선택",
+                    IsExpanded = draft.Rule.HasCellTarget,
+                    Content = Col(
+                        Line(Field("행 이름", targetRowBox).Marg(right: 10, bottom: 0), right: Field("열 제목", targetColBox).WidthOf(180).Marg(bottom: 0)),
+                        Txt("행과 열을 모두 고르면 해당 셀의 숫자 조건(이상/이하/증감/변화율)과 90일 추이를 추적합니다.", 11, "Muted", wrap: true).Marg(top: 6)).Marg(top: 6)
+                };
+                exp.SetResourceReference(ForegroundProperty, "Soft");
+                cellTargetExpander = exp.Marg(bottom: 10);
+            }
+        }
+        bool HasSelectedCellTarget() =>
+            targetRowBox != null && targetColBox != null &&
+            targetRowBox.SelectedIndex > 0 && targetColBox.SelectedIndex > 0;
+
+        alerts = AlertsFor(draft.Rule.HasCellTarget);
+        rule = Choice("변경 알림", alerts.Select(a => AlertLabel(a, isArea)).ToArray(), Math.Max(0, Array.IndexOf(alerts, draft.Rule.Mode)));
         term = new TextBox { Text = draft.Rule.Term, MaxLength = 128 }.Named("알림 값");
         var criteriaLabel = Txt("기준 숫자 또는 문구", 12, "Soft", true).Marg(bottom: 6);
         var criteria = Col(criteriaLabel, term).Marg(bottom: 12);
+        secondaryAlerts = isArea
+            ? [AlertType.Change]
+            : [AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
+                AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Appears, AlertType.Disappears];
+        combinator = Choice("복합 조건", ["단일 조건", "AND (모두 충족)", "OR (하나 이상 충족)"], (int)draft.Rule.Combinator);
+        secondaryRule = Choice("보조 조건", secondaryAlerts.Select(a => AlertLabel(a, isArea)).ToArray(),
+            Math.Max(0, Array.IndexOf(secondaryAlerts, draft.Rule.Secondary?.Mode ?? AlertType.Decrease)));
+        secondaryTerm = new TextBox { Text = draft.Rule.Secondary?.Term ?? "", MaxLength = 128 }.Named("보조 알림 값");
+        var secondaryTermLabel = Txt("보조 기준 값", 12, "Soft", true).Marg(bottom: 6);
+        var secondaryTermField = Col(secondaryTermLabel, secondaryTerm).Marg(bottom: 10);
+        var secondaryPanel = Col(Field("보조 조건", secondaryRule), secondaryTermField);
+        silentAlert = Switch("조용한 알림 (소리 없이 알림 센터에 표시)", draft.Rule.Priority == AlertPriority.Silent);
         sensitivity = Choice("시각 변화 민감도", ["보통 (권장)", "민감 (작은 변화 감지)", "둔감 (큰 변화만 감지)"], draft.Rule.Sensitivity switch
         {
             VisualSensitivity.High => 1,
@@ -106,8 +165,14 @@ internal sealed class EditorWindow : Window
         var advanced = new Expander
         {
             Header = "알림 세부 설정",
-            IsExpanded = draft.Rule.Consecutive != 1 || draft.Rule.CooldownMinutes > 0,
-            Content = Col(Field("연속 확인 (1~10회)", consecutive), Field("재알림 제한 (0~1,440분)", cooldown),
+            IsExpanded = draft.Rule.Consecutive != 1 || draft.Rule.CooldownMinutes > 0 ||
+                draft.Rule.Combinator != AlertCombinator.None || draft.Rule.Priority == AlertPriority.Silent,
+            Content = Col(
+                Field("연속 확인 (1~10회)", consecutive),
+                Field("재알림 제한 (0~1,440분)", cooldown),
+                Field("복합 조건", combinator),
+                secondaryPanel,
+                silentAlert.Marg(top: 4, bottom: 8),
                 Txt("변경된 상태가 연속으로 확인되면 한 번 알립니다. 제한 시간에도 변경 기록은 남습니다.", 12, "Muted", wrap: true)).Marg(top: 8, bottom: 6)
         };
         advanced.SetResourceReference(ForegroundProperty, "Soft");
@@ -126,9 +191,44 @@ internal sealed class EditorWindow : Window
                 _ => "기준 문구"
             };
             sensitivityField.Visibility = isArea && selected == AlertType.Change ? Visibility.Visible : Visibility.Collapsed;
+            var hasSecondary = !isArea && combinator.SelectedIndex > 0;
+            combinator.Visibility = isArea ? Visibility.Collapsed : Visibility.Visible;
+            secondaryPanel.Visibility = hasSecondary ? Visibility.Visible : Visibility.Collapsed;
+            if (hasSecondary)
+            {
+                var secMode = secondaryAlerts[Math.Clamp(secondaryRule.SelectedIndex, 0, secondaryAlerts.Length - 1)];
+                secondaryTermField.Visibility = secMode is AlertType.AtLeast or AlertType.AtMost or AlertType.DeltaAtLeast
+                    or AlertType.PercentChange or AlertType.Appears or AlertType.Disappears
+                    ? Visibility.Visible : Visibility.Collapsed;
+                secondaryTermLabel.Text = secMode switch
+                {
+                    AlertType.DeltaAtLeast => "보조 최소 변화량 (양수)",
+                    AlertType.PercentChange => "보조 최소 변화율 (%)",
+                    AlertType.AtLeast or AlertType.AtMost => "보조 기준 숫자",
+                    _ => "보조 기준 문구"
+                };
+            }
+        }
+        void SyncCellTargetAlerts()
+        {
+            var current = SelectedAlert();
+            alerts = AlertsFor(HasSelectedCellTarget());
+            rule.Items.Clear();
+            foreach (var a in alerts)
+                rule.Items.Add(AlertLabel(a, isArea));
+            var idx = Array.IndexOf(alerts, current);
+            rule.SelectedIndex = idx >= 0 ? idx : 0;
+            RuleState();
         }
         RuleState();
         rule.SelectionChanged += (_, _) => RuleState();
+        combinator.SelectionChanged += (_, _) => RuleState();
+        secondaryRule.SelectionChanged += (_, _) => RuleState();
+        if (targetRowBox != null && targetColBox != null)
+        {
+            targetRowBox.SelectionChanged += (_, _) => SyncCellTargetAlerts();
+            targetColBox.SelectionChanged += (_, _) => SyncCellTargetAlerts();
+        }
         var basicItems = new List<UIElement> { Field("위젯 이름", name), Field("그룹  ·  선택", group).Marg(bottom: 0) };
         var existingGroups = space.Widgets.Select(w => w.Group).Where(g => g.Length > 0).Distinct().OrderBy(g => g).ToArray();
         if (existingGroups.Length > 0)
@@ -205,7 +305,14 @@ internal sealed class EditorWindow : Window
             displayItems.Add(manual.Marg(top: 6));
         displayItems.Add(scheduleExpander.Marg(top: 8));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
-        var alertSection = Section("알림 조건", Field("변경 알림", rule), criteria, sensitivityField, advanced).Marg(top: 12);
+        var alertItems = new List<UIElement>();
+        if (cellTargetExpander != null)
+            alertItems.Add(cellTargetExpander);
+        alertItems.Add(Field("변경 알림", rule));
+        alertItems.Add(criteria);
+        alertItems.Add(sensitivityField);
+        alertItems.Add(advanced);
+        var alertSection = Section("알림 조건", alertItems.ToArray()).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
         manual.IsEnabled = draft.Target.CanRefresh;
         minutes.IsEnabled = manual.IsChecked != true;
@@ -304,6 +411,13 @@ internal sealed class EditorWindow : Window
             }
             : null;
         var picks = columns.Where(p => p.box.IsChecked == true).Select(p => p.index).ToArray();
+        var pickedRow = targetRowBox is { SelectedIndex: > 0 } ? targetRowKeys[targetRowBox.SelectedIndex] : "";
+        var pickedCol = targetColBox is { SelectedIndex: > 0 } ? targetColNames[targetColBox.SelectedIndex] : "";
+        var comb = original.Target.Kind == "area" ? AlertCombinator.None : (AlertCombinator)Math.Clamp(combinator.SelectedIndex, 0, 2);
+        AlertClause? secClause = comb == AlertCombinator.None
+            ? null
+            : new AlertClause(secondaryAlerts[Math.Clamp(secondaryRule.SelectedIndex, 0, secondaryAlerts.Length - 1)], secondaryTerm.Text.Trim());
+        var priority = silentAlert.IsChecked == true ? AlertPriority.Silent : AlertPriority.Normal;
         return original with
         {
             Name = name.Text.Trim(),
@@ -326,8 +440,17 @@ internal sealed class EditorWindow : Window
                 LockAspect = lockAspect.IsChecked == true
             },
             ManualOnly = !original.Target.CanRefresh || manual.IsChecked == true,
-            Rule = SelectedAlert() == AlertType.None ? new() : new(SelectedAlert(), term.Text.Trim(), hits, hold,
-                sensitivity.SelectedIndex switch { 1 => VisualSensitivity.High, 2 => VisualSensitivity.Low, _ => VisualSensitivity.Normal })
+            Rule = SelectedAlert() == AlertType.None ? new() : new(
+                SelectedAlert(),
+                term.Text.Trim(),
+                hits,
+                hold,
+                sensitivity.SelectedIndex switch { 1 => VisualSensitivity.High, 2 => VisualSensitivity.Low, _ => VisualSensitivity.Normal },
+                pickedRow,
+                pickedCol,
+                comb,
+                secClause,
+                priority)
         };
     }
     void Draw()
@@ -352,15 +475,22 @@ internal sealed class EditorWindow : Window
                 throw new InvalidDataException("활성 요일을 하루 이상 선택하세요.");
             if (w.Rule.Consecutive is < 1 or > 10 || w.Rule.CooldownMinutes is < 0 or > 1440)
                 throw new InvalidDataException("연속 확인은 1~10회, 재알림 제한은 0~1,440분으로 설정하세요.");
+            if ((w.Rule.TargetRowKey.Length > 0) != (w.Rule.TargetColumn.Length > 0))
+                throw new InvalidDataException("특정 셀 감시는 행과 열을 모두 선택해야 합니다.");
             w.Check();
             if (columns.Count > 0 && columns.All(p => p.box.IsChecked != true))
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");
             if (state.Last is { } sample && !Comparison.Compatible(w, sample.Reading))
                 throw new InvalidDataException("표의 열 제목과 첫 열의 값이 비어 있거나 중복됩니다. 고유한 제목과 행이 있는 표를 골라 주세요.");
-            if (SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Increase or AlertType.Decrease
-                or AlertType.DeltaAtLeast or AlertType.PercentChange && state.Last != null &&
-                Comparison.Number(state.Last.Reading.Text) == null)
-                throw new InvalidDataException("숫자 하나가 표시되는 부분을 선택해 주세요.");
+            var isNumericRule = SelectedAlert() is AlertType.AtLeast or AlertType.AtMost or AlertType.Increase or AlertType.Decrease
+                or AlertType.DeltaAtLeast or AlertType.PercentChange;
+            if (isNumericRule && state.Last != null)
+            {
+                if (w.Rule.HasCellTarget && Comparison.TargetCellNumber(w, state.Last.Reading) == null)
+                    throw new InvalidDataException("선택한 행·열 셀에 숫자가 표시되는지 확인해 주세요.");
+                if (!w.Rule.HasCellTarget && Comparison.Number(state.Last.Reading.Text) == null)
+                    throw new InvalidDataException("숫자 하나가 표시되는 부분을 선택해 주세요.");
+            }
             space.AddOrEdit(w, snapshot, reset);
             Result = w;
             DialogResult = true;

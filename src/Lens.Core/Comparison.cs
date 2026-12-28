@@ -52,6 +52,22 @@ public static partial class Comparison
         return keys.All(k => k.Length > 0) && keys.Distinct().Count() == keys.Length;
     }
 
+    public static string? TargetCellText(Widget w, Reading r)
+    {
+        if (r.Kind != "list" || !w.Rule.HasCellTarget || !RowIdentityKnown(w, r))
+            return null;
+        int col = Array.IndexOf(r.Headers, w.Rule.TargetColumn);
+        if (col < 0 || col != Array.LastIndexOf(r.Headers, w.Rule.TargetColumn))
+            return null;
+        foreach (var row in r.Rows)
+            if (RowKey(w, r, row) == w.Rule.TargetRowKey)
+                return row.ElementAtOrDefault(col);
+        return null;
+    }
+
+    public static decimal? TargetCellNumber(Widget w, Reading r) =>
+        TargetCellText(w, r) is { } txt ? Number(txt) : null;
+
     public static bool Compatible(Widget w, Reading r)
     {
         if (w.Target.Kind != r.Kind)
@@ -61,6 +77,13 @@ public static partial class Comparison
         var indexes = Columns(w, r).Select(i => ColumnIndex(w, r, i)).ToArray();
         if (indexes.Any(i => i < 0) || r.Rows.Any(row => indexes.Any(i => i >= row.Length)))
             return false;
+        if (w.Rule.HasCellTarget)
+        {
+            int col = Array.IndexOf(r.Headers, w.Rule.TargetColumn);
+            if (col < 0 || col != Array.LastIndexOf(r.Headers, w.Rule.TargetColumn))
+                return false;
+            return RowIdentityKnown(w, r);
+        }
         return (w.RowKeys.Length == 0 && w.Rule.Mode is not (AlertType.NewRow or AlertType.RowRemoved)) || RowIdentityKnown(w, r);
     }
 
@@ -87,30 +110,53 @@ public static partial class Comparison
                 different++;
         return different > old.Length / divisor;
     }
-    static bool Matches(Alert rule, string before, string after, bool added, bool removed) => rule.Mode switch
+    static bool MatchesClause(AlertType mode, string term, string before, string after, bool added, bool removed) => mode switch
     {
-        AlertType.Change => true,
+        AlertType.Change => before != after,
         AlertType.NewRow => added,
         AlertType.RowRemoved => removed,
-        AlertType.Appears => !before.Contains(rule.Term, StringComparison.OrdinalIgnoreCase) && after.Contains(rule.Term, StringComparison.OrdinalIgnoreCase),
-        AlertType.Disappears => before.Contains(rule.Term, StringComparison.OrdinalIgnoreCase) && !after.Contains(rule.Term, StringComparison.OrdinalIgnoreCase),
-        AlertType.AtLeast => Number(before) < Number(rule.Term) && Number(after) >= Number(rule.Term),
-        AlertType.AtMost => Number(before) > Number(rule.Term) && Number(after) <= Number(rule.Term),
+        AlertType.Appears => !before.Contains(term, StringComparison.OrdinalIgnoreCase) && after.Contains(term, StringComparison.OrdinalIgnoreCase),
+        AlertType.Disappears => before.Contains(term, StringComparison.OrdinalIgnoreCase) && !after.Contains(term, StringComparison.OrdinalIgnoreCase),
+        AlertType.AtLeast => Number(before) < Number(term) && Number(after) >= Number(term),
+        AlertType.AtMost => Number(before) > Number(term) && Number(after) <= Number(term),
         AlertType.Increase => Number(before) is decimal a && Number(after) is decimal b && b > a,
         AlertType.Decrease => Number(before) is decimal a && Number(after) is decimal b && b < a,
-        AlertType.DeltaAtLeast => Number(before) is decimal a && Number(after) is decimal b && Number(rule.Term) is decimal t && t > 0 && Math.Abs(b - a) >= t,
-        AlertType.PercentChange => Number(before) is decimal a && Number(after) is decimal b && Number(rule.Term) is decimal t && t > 0 && a != 0 && Math.Abs((b - a) / a) * 100m >= t,
+        AlertType.DeltaAtLeast => Number(before) is decimal a && Number(after) is decimal b && Number(term) is decimal t && t > 0 && Math.Abs(b - a) >= t,
+        AlertType.PercentChange => Number(before) is decimal a && Number(after) is decimal b && Number(term) is decimal t && t > 0 && a != 0 && Math.Abs((b - a) / a) * 100m >= t,
         _ => false
     };
+
+    static bool Matches(Alert rule, string before, string after, bool added, bool removed, string? cellBefore, string? cellAfter)
+    {
+        if (rule.HasCellTarget && (cellBefore == null || cellAfter == null))
+            return false;
+        var evalBefore = rule.HasCellTarget ? cellBefore! : before;
+        var evalAfter = rule.HasCellTarget ? cellAfter! : after;
+        var primary = rule.Mode == AlertType.Change && !rule.HasCellTarget
+            ? true
+            : MatchesClause(rule.Mode, rule.Term, evalBefore, evalAfter, added, removed);
+        if (rule.Combinator == AlertCombinator.None || rule.Secondary is not { Mode: not AlertType.None } sec)
+            return primary;
+        var secondary = sec.Mode == AlertType.Change && !rule.HasCellTarget
+            ? true
+            : MatchesClause(sec.Mode, sec.Term, evalBefore, evalAfter, added, removed);
+        return rule.Combinator == AlertCombinator.And ? primary && secondary : primary || secondary;
+    }
+
     public static Assessment Observe(Widget w, Observation previous, Snapshot sample, Options options, bool reset = false)
     {
         var last = reset ? null : previous.Last;
         var newText = Describe(w, sample.Reading);
         var oldText = last != null ? Describe(w, last.Reading) : "";
         bool visual = sample.Reading.Kind == "area";
-        var changed = last != null && (visual ? VisualChange(last.Fingerprint, sample.Fingerprint, w.Rule.Sensitivity) : newText != oldText);
+        var cellAfter = w.Rule.HasCellTarget ? TargetCellText(w, sample.Reading) : null;
+        var cellBefore = last != null && w.Rule.HasCellTarget ? TargetCellText(w, last.Reading) : null;
+        var changed = last != null && (visual ? VisualChange(last.Fingerprint, sample.Fingerprint, w.Rule.Sensitivity) : newText != oldText || cellBefore != cellAfter);
+        decimal? metricValue = sample.Reading.Kind == "value"
+            ? Number(sample.Reading.Text)
+            : w.Rule.HasCellTarget ? TargetCellNumber(w, sample.Reading) : null;
         var trend = reset ? [] : previous.Trend;
-        if (sample.Reading.Kind == "value" && Number(sample.Reading.Text) is decimal n)
+        if (metricValue is decimal n)
             trend = trend.Append(n).TakeLast(40).ToArray();
         else
             trend = [];
@@ -158,7 +204,7 @@ public static partial class Comparison
         if (last != null && !blocked && rule.Mode != AlertType.None)
         {
             if (previous.Error.Length == 0 && previous.Pending is { } active && active.Rule == rule &&
-                StillMatches(active, w, sample.Reading, newText, changed))
+                StillMatches(active, w, sample.Reading, newText, cellAfter, changed))
                 pending = active with
                 {
                     Hits = active.Hits + 1,
@@ -169,7 +215,7 @@ public static partial class Comparison
                         _ => []
                     }
                 };
-            else if (changed && Matches(rule, oldText, newText, added.Length > 0, removedKeys.Length > 0))
+            else if (changed && Matches(rule, oldText, newText, added.Length > 0, removedKeys.Length > 0, cellBefore, cellAfter))
                 pending = new(rule, 1, sample.Time, rule.Mode switch
                 {
                     AlertType.NewRow => added,
@@ -180,25 +226,38 @@ public static partial class Comparison
         var notify = pending != null && pending.Hits >= rule.Consecutive;
         now = now with { Pending = notify ? null : pending, LastAlert = notify ? sample.Time : lastAlert };
         if (!changed)
-            return new(now, null, notify, notify ? pending!.Since : null);
+            return new(now, null, notify, notify ? pending!.Since : null, metricValue);
         var change = new History(w.Id, sample.Time, oldText, newText, visual ? last!.Preview : null, visual ? sample.Preview : null, notify)
         {
             Summary = Difference(w, last!.Reading, sample.Reading),
             AlertedAt = notify ? sample.Time : null
         };
-        return new(now, change, notify);
+        return new(now, change, notify, null, metricValue);
     }
-    static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, bool changed) => w.Rule.Mode switch
+
+    static bool StillMatchesClause(AlertType mode, string term, AlertProgress active, Widget w, Reading reading, string evalText, bool changed) => mode switch
     {
         AlertType.Change or AlertType.Increase or AlertType.Decrease or AlertType.DeltaAtLeast or AlertType.PercentChange => !changed,
         AlertType.NewRow => Project(w, reading).Any(row => active.NewKeys.Contains(row.Id)),
         AlertType.RowRemoved => active.NewKeys.Any(key => Project(w, reading).All(row => row.Id != key)),
-        AlertType.Appears => text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
-        AlertType.Disappears => !text.Contains(w.Rule.Term, StringComparison.OrdinalIgnoreCase),
-        AlertType.AtLeast => Number(text) >= Number(w.Rule.Term),
-        AlertType.AtMost => Number(text) <= Number(w.Rule.Term),
+        AlertType.Appears => evalText.Contains(term, StringComparison.OrdinalIgnoreCase),
+        AlertType.Disappears => !evalText.Contains(term, StringComparison.OrdinalIgnoreCase),
+        AlertType.AtLeast => Number(evalText) >= Number(term),
+        AlertType.AtMost => Number(evalText) <= Number(term),
         _ => false
     };
+
+    static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, string? cellText, bool changed)
+    {
+        if (w.Rule.HasCellTarget && cellText == null)
+            return false;
+        var evalText = w.Rule.HasCellTarget ? cellText! : text;
+        var primary = StillMatchesClause(w.Rule.Mode, w.Rule.Term, active, w, reading, evalText, changed);
+        if (w.Rule.Combinator == AlertCombinator.None || w.Rule.Secondary is not { Mode: not AlertType.None } sec)
+            return primary;
+        var secondary = StillMatchesClause(sec.Mode, sec.Term, active, w, reading, evalText, changed);
+        return w.Rule.Combinator == AlertCombinator.And ? primary && secondary : primary || secondary;
+    }
     static string Difference(Widget w, Reading before, Reading after)
     {
         if (after.Kind == "list" && RowIdentityKnown(w, before) && RowIdentityKnown(w, after))

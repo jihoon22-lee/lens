@@ -268,12 +268,12 @@ internal sealed class Workspace : IDisposable
         if (pending.Remove(id, out var source) && !pending.ContainsValue(source))
             source.Cancel();
     }
-    void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true, DateTimeOffset? confirmSince = null)
+    void Set(Widget w, Observation? observation = null, History? history = null, bool invalidate = true, DateTimeOffset? confirmSince = null, decimal? metricValue = null)
     {
         bool configChanged = widgets.TryGetValue(w.Id, out var previous) && previous != w;
         if (configChanged && invalidate)
             SaveRecovery();
-        Store.Save(w, observation, history, confirmSince);
+        Store.Save(w, observation, history, confirmSince, metricValue);
         if (invalidate)
             Invalidate(w.Id);
         widgets[w.Id] = w;
@@ -305,7 +305,7 @@ internal sealed class Workspace : IDisposable
             return;
         }
         var result = Comparison.Observe(w, old, initial, Options, reset);
-        Set(w, result.Observation, result.Change, confirmSince: result.ConfirmSince);
+        Set(w, result.Observation, result.Change, confirmSince: result.ConfirmSince, metricValue: result.MetricValue);
         if (result.Notify)
             Notify?.Invoke(w, Comparison.Describe(w, initial.Reading));
     }
