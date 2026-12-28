@@ -1,15 +1,38 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Windows.Threading;
 
 namespace Lens.Desktop.Browser;
 
 internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false,
     bool Transient = false, ErrorKind FailureKind = ErrorKind.None);
 
-internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null) : IDisposable
+internal sealed class Renderer : IDisposable
 {
+    const int MaxPooledSurfaces = 2;
+    static readonly TimeSpan IdleSurfaceTtl = TimeSpan.FromSeconds(20);
+    readonly string folder;
+    readonly DiagnosticLog? diagnostics;
+    readonly SemaphoreSlim capacity = new(2, 2);
+    readonly HashSet<RenderSurface> running = [];
+    readonly Stack<(RenderSurface Surface, DateTimeOffset LastUsed)> idle = new();
+    readonly DispatcherTimer? idleSweep;
     CoreWebView2Environment? active;
     Task<CoreWebView2Environment>? creating;
+    bool disposed;
+
+    public Renderer(string folder, DiagnosticLog? diagnostics = null)
+    {
+        this.folder = folder;
+        this.diagnostics = diagnostics;
+        if (Dispatcher.FromThread(Thread.CurrentThread) != null)
+        {
+            idleSweep = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            idleSweep.Tick += (_, _) => EvictExpired();
+            idleSweep.Start();
+        }
+    }
+
     public async Task<CoreWebView2Environment> EnvironmentAsync()
     {
         if (active != null)
@@ -34,6 +57,7 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
     }
     void ResetEnvironment()
     {
+        DisposeIdlePool();
         if (active == null)
             return;
         active.BrowserProcessExited -= BrowserExited;
@@ -45,6 +69,65 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
             return;
         diagnostics?.Record("browser", e.BrowserProcessExitKind == CoreWebView2BrowserProcessExitKind.Failed ? "browser_failed" : "browser_exited");
         ResetEnvironment();
+    }
+    void DisposeIdlePool()
+    {
+        while (idle.Count > 0)
+            idle.Pop().Surface.Dispose();
+    }
+    void EvictExpired()
+    {
+        if (disposed || idle.Count == 0)
+            return;
+        var now = DateTimeOffset.UtcNow;
+        var kept = new List<(RenderSurface Surface, DateTimeOffset LastUsed)>();
+        while (idle.Count > 0)
+        {
+            var entry = idle.Pop();
+            if (entry.Surface.Failed || now - entry.LastUsed >= IdleSurfaceTtl)
+                entry.Surface.Dispose();
+            else
+                kept.Add(entry);
+        }
+        for (int i = kept.Count - 1; i >= 0; i--)
+            idle.Push(kept[i]);
+    }
+    async Task<RenderSurface> AcquireSurface(CancellationToken cancellation)
+    {
+        while (idle.Count > 0)
+        {
+            var pooled = idle.Pop().Surface;
+            if (pooled.Ready)
+                return pooled;
+            pooled.Dispose();
+        }
+        var surface = new RenderSurface();
+        try
+        {
+            await StartSurface(surface, cancellation);
+            SurfaceCreations++;
+            return surface;
+        }
+        catch
+        {
+            surface.Dispose();
+            throw;
+        }
+    }
+    async Task ReleaseSurface(RenderSurface surface, bool reusable)
+    {
+        if (!reusable || disposed || surface.Failed || active == null || idle.Count >= MaxPooledSurfaces)
+        {
+            surface.Dispose();
+            return;
+        }
+        await surface.ResetAsync();
+        if (disposed || surface.Failed || active == null || idle.Count >= MaxPooledSurfaces)
+        {
+            surface.Dispose();
+            return;
+        }
+        idle.Push((surface, DateTimeOffset.UtcNow));
     }
     async Task StartSurface(RenderSurface surface, CancellationToken cancellation)
     {
@@ -59,15 +142,18 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
             await surface.Start(await EnvironmentAsync().WaitAsync(cancellation));
         }
     }
-    readonly SemaphoreSlim capacity = new(2, 2);
-    readonly HashSet<RenderSurface> running = [];
-    bool disposed;
     public int PeakSurfaces { get; private set; }
+    public int SurfaceCreations { get; private set; }
     public int Navigations { get; private set; }
     public int Captures { get; private set; }
 
+    static bool SameLogicalContent(Reading a, Reading b) =>
+        a.Kind == b.Kind && a.Text == b.Text && a.Headers.SequenceEqual(b.Headers) &&
+        a.Rows.Length == b.Rows.Length &&
+        a.Rows.Zip(b.Rows).All(pair => pair.First.SequenceEqual(pair.Second));
+
     public async Task<Refresh[]> RefreshPage(IReadOnlyList<Widget> batch, Func<Guid, bool>? current = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, Func<Guid, Snapshot?>? previousSnapshot = null)
     {
         bool Needed(Widget w) => !disposed && !cancellation.IsCancellationRequested && (current?.Invoke(w.Id) ?? true);
         var waiting = batch.Where(w => !w.DirectOnly && Needed(w)).ToDictionary(w => w.Id);
@@ -86,6 +172,7 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
                 results.Add(new(w.Id, sample, error, ambiguous, transient, kind));
         }
         bool acquired = false;
+        bool reusable = false;
         RenderSurface? surface = null;
         try
         {
@@ -93,18 +180,20 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
             acquired = true;
             if (!waiting.Values.Any(Needed))
                 return [];
-            surface = new RenderSurface();
+            surface = await AcquireSurface(cancellation);
             running.Add(surface);
             PeakSurfaces = Math.Max(PeakSurfaces, running.Count);
-            await StartSurface(surface, cancellation);
             if (!waiting.Values.Any(Needed))
+            {
+                reusable = true;
                 return [];
+            }
             Navigations++;
             await surface.Navigate(first.Url, first.Target.Viewport[0], first.Target.Viewport[1], cancellation);
-            await Task.Delay(400, cancellation);
             var tools = new PageTools(surface.Page);
             await tools.Attach();
             var timer = Stopwatch.StartNew();
+            int attempt = 0;
             while (!disposed && waiting.Count > 0 && timer.Elapsed < TimeSpan.FromSeconds(12))
             {
                 if (surface.Failed)
@@ -154,6 +243,23 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
                     var b = await tools.Locate(target);
                     if (!eligible.Any(Needed) || !Ready(b) || !a.Reading!.SameContent(b.Reading!))
                         continue;
+                    // For unchanged compact value/list widgets that already have a captured image,
+                    // reuse the previous PNG/preview bytes to avoid redundant GPU capture & encoding.
+                    if (previousSnapshot != null && target.Kind != "area" && eligible.All(w => w.Compact))
+                    {
+                        var reusablePairs = eligible
+                            .Select(w => (Widget: w, Prev: previousSnapshot(w.Id)))
+                            .ToArray();
+                        if (reusablePairs.All(p => p.Prev is { Image.Length: > 0 } prev && SameLogicalContent(prev.Reading, b.Reading!)))
+                        {
+                            if (surface.Failed)
+                                throw new LensException("브라우저가 중단됐습니다. 다시 갱신하세요.");
+                            var now = DateTimeOffset.UtcNow;
+                            foreach (var (w, prev) in reusablePairs)
+                                Finish(w, prev! with { Reading = b.Reading!, Time = now });
+                            continue;
+                        }
+                    }
                     var image = await surface.Capture(b.Reading!.Clip);
                     Captures++;
                     var c = await tools.Locate(target);
@@ -166,7 +272,11 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
                         Finish(w, sample);
                 }
                 if (waiting.Count != 0)
-                    await Task.Delay(400, cancellation);
+                {
+                    var delay = attempt == 0 ? 150 : attempt == 1 ? 250 : 400;
+                    attempt++;
+                    await Task.Delay(delay, cancellation);
+                }
             }
             foreach (var w in waiting.Values.ToArray())
             {
@@ -174,6 +284,7 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
                 diagnostics?.Record("refresh", detail.Item2.ToString());
                 Finish(w, null, detail.Item1, kind: detail.Item2);
             }
+            reusable = !surface.Failed;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return []; }
         catch (Exception ex)
@@ -193,7 +304,7 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
             try
             {
                 if (surface != null && running.Remove(surface))
-                    surface.Dispose();
+                    await ReleaseSurface(surface, reusable);
             }
             finally { if (acquired) capacity.Release(); }
         }
@@ -220,6 +331,8 @@ internal sealed class Renderer(string folder, DiagnosticLog? diagnostics = null)
     public void Dispose()
     {
         disposed = true;
+        idleSweep?.Stop();
+        DisposeIdlePool();
         if (active != null)
             active.BrowserProcessExited -= BrowserExited;
         active = null;

@@ -13,6 +13,8 @@ internal sealed class Workspace : IDisposable
     public readonly DiagnosticLog Diagnostics = new();
     bool layoutSaved;
     CancellationTokenSource? wakeWait;
+    readonly SemaphoreSlim recoveryLock = new(1, 1);
+    Task recoveryTask = Task.CompletedTask;
     public string RecoveryWarning { get; private set; } = "";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Dictionary<Guid, Widget> widgets = [];
@@ -76,6 +78,26 @@ internal sealed class Workspace : IDisposable
             RecoveryWarning = "복구용 자동 백업을 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요.";
         }
     }
+    void SaveRecoveryAsync()
+    {
+        var snapshotOptions = Options;
+        var snapshotWidgets = Widgets.ToArray();
+        recoveryTask = Task.Run(async () =>
+        {
+            await recoveryLock.WaitAsync();
+            try
+            {
+                Recovery.Save(Store.Export(snapshotOptions, snapshotWidgets));
+                RecoveryWarning = "";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
+            {
+                Diagnostics.Record("recovery", ex.GetType().Name);
+                RecoveryWarning = "복구용 자동 백업을 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요.";
+            }
+            finally { recoveryLock.Release(); }
+        });
+    }
     public void Start()
     {
         timer.Start();
@@ -131,9 +153,13 @@ internal sealed class Workspace : IDisposable
     {
         if (widgets.TryGetValue(w.Id, out var previous) && previous != w && (invalidate || !layoutSaved))
         {
-            SaveRecovery(nonFatal: !invalidate);
-            if (!invalidate)
+            if (invalidate)
+                SaveRecovery();
+            else
+            {
+                SaveRecoveryAsync();
                 layoutSaved = true;
+            }
         }
         Store.Save(w, observation, history, confirmSince);
         if (invalidate)
@@ -375,7 +401,7 @@ internal sealed class Workspace : IDisposable
         try
         {
             bool Current(Guid id) => !closed && widgets.ContainsKey(id) && expected[id] == versions.GetValueOrDefault(id);
-            var results = await Renderer.RefreshPage(batch, Current, source.Token);
+            var results = await Renderer.RefreshPage(batch, Current, source.Token, id => Last(id).Last);
             if (closed)
                 return;
             var completed = DateTimeOffset.UtcNow;
@@ -484,6 +510,9 @@ internal sealed class Workspace : IDisposable
         wakeWait?.Dispose();
         foreach (var source in pending.Values.Distinct().ToArray())
             source.Cancel();
+        try
+        { recoveryTask.Wait(TimeSpan.FromSeconds(2)); }
+        catch (Exception) { }
         Renderer.Dispose();
         Store.Dispose();
     }

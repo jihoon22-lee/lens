@@ -17,6 +17,7 @@ public sealed class Store : IDisposable
     readonly SqliteConnection db;
     readonly IProtection protect;
     readonly HashSet<(Type Kind, string Key)> unreadable = [];
+    (long Revision, Guid? Id, IReadOnlyList<History> Items)? historyCache;
     int writeCount;
     public int UnreadableCount => unreadable.Count;
     public bool SettingsDamaged => unreadable.Contains((typeof(Options), "1"));
@@ -147,9 +148,15 @@ public sealed class Store : IDisposable
     }
     public Options Settings() => Read<Options>("SELECT data,CAST(id AS TEXT) FROM settings").SingleOrDefault() ?? new();
     public long HistoryRevision { get; private set; }
-    public IReadOnlyList<History> History(Guid? id = null) =>
-        Read<History>(id.HasValue ? "SELECT data,CAST(seq AS TEXT),id FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50" :
+    public IReadOnlyList<History> History(Guid? id = null)
+    {
+        if (historyCache is { } cached && cached.Revision == HistoryRevision && cached.Id == id)
+            return cached.Items;
+        var items = Read<History>(id.HasValue ? "SELECT data,CAST(seq AS TEXT),id FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50" :
             "SELECT data,CAST(seq AS TEXT),id FROM history ORDER BY seq DESC LIMIT 100", id);
+        historyCache = (HistoryRevision, id, items);
+        return items;
+    }
 
     public void Save(Options options)
     {
@@ -349,6 +356,7 @@ public sealed class Store : IDisposable
             SaveConfig(w, tx);
         }
         tx.Commit();
+        historyCache = null;
         unreadable.Remove((typeof(Options), "1"));
         foreach (var id in reset)
             unreadable.Remove((typeof(Observation), id.ToString("N")));

@@ -62,9 +62,33 @@ def report(path, minutes=None):
     }
 
 
+def compare(current, baseline):
+    def delta(key):
+        a, b = current.get(key), baseline.get(key)
+        return round(a - b, 2) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else None
+
+    return {
+        "capturesDelta": delta("captures"),
+        "pageLoadsDelta": delta("pageLoads"),
+        "cycleP95DeltaSeconds": delta("cycleP95Seconds"),
+        "idleMedianDeltaMiB": delta("idleMedianMiB"),
+        "processSumPeakDeltaMiB": delta("processSumPeakMiB"),
+        "refreshCpuP95DeltaPercent": delta("refreshCpuP95Percent"),
+        "dispatcherLagP95DeltaMs": delta("dispatcherLagP95Ms"),
+        "dispatcherLagPeakDeltaMs": delta("dispatcherLagPeakMs"),
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--minutes", type=int, help="compare the first N minutes of each run")
+    parser.add_argument("--baseline", type=Path, help="compare each report against a baseline jsonl run")
     args = parser.parse_args()
-    print(json.dumps([report(path, args.minutes) for path in args.paths], indent=2))
+    reports = [report(path, args.minutes) for path in args.paths]
+    if args.baseline:
+        base = report(args.baseline, args.minutes)
+        output = [{"baseline": base, "current": item, "delta": compare(item, base)} for item in reports]
+        print(json.dumps(output, indent=2))
+    else:
+        print(json.dumps(reports, indent=2))
