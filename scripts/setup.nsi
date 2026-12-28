@@ -38,8 +38,29 @@ SetCompressorDictSize 16
   System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\${ID}.App.Running")p.r1'
   ${If} $1 != 0
     System::Call 'kernel32::CloseHandle(p r1)'
-    MessageBox MB_ICONEXCLAMATION "트레이에서 lens를 종료한 후 다시 실행해 주세요." /SD IDOK
+    MessageBox MB_YESNO|MB_ICONQUESTION "lens가 실행 중입니다. 안전하게 종료하고 계속할까요?" /SD IDYES IDYES +2
     Abort
+    System::Call 'kernel32::OpenEventW(i 0x0002,i 0,w "Local\${ID}.App.Quit")p.r2'
+    ${If} $2 != 0
+      System::Call 'kernel32::SetEvent(p r2)'
+      System::Call 'kernel32::CloseHandle(p r2)'
+      StrCpy $3 0
+      ${DoWhile} $3 < 20
+        Sleep 250
+        System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\${ID}.App.Running")p.r1'
+        ${If} $1 == 0
+          ${ExitDo}
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r1)'
+        IntOp $3 $3 + 1
+      ${Loop}
+    ${EndIf}
+    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "Local\${ID}.App.Running")p.r1'
+    ${If} $1 != 0
+      System::Call 'kernel32::CloseHandle(p r1)'
+      MessageBox MB_ICONEXCLAMATION "트레이에서 lens를 종료한 후 다시 실행해 주세요." /SD IDOK
+      Abort
+    ${EndIf}
   ${EndIf}
 !macroend
 Var Previous

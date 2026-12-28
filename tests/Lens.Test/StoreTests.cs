@@ -147,5 +147,63 @@ internal static class StoreTests
             tampered[^1] ^= 0xFF;
             Throws<InvalidDataException>(() => store.PreviewPortableBackup(tampered, "correct-horse-battery"));
         });
+        suite.Run("v0.1.0 SQLite database and backup v1 open cleanly with v0.2.0 defaults", () =>
+        {
+            var folder = Directory.CreateTempSubdirectory("lens-v010-");
+            try
+            {
+                var path = Path.Combine(folder.FullName, "board.sqlite");
+                var id = Guid.NewGuid();
+                var idHex = id.ToString("N");
+                using (var sql = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    sql.Open();
+                    using var cmd = sql.CreateCommand();
+                    cmd.CommandText = """
+                        PRAGMA user_version=1;
+                        CREATE TABLE widgets (id TEXT PRIMARY KEY, config BLOB NOT NULL);
+                        CREATE TABLE samples (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, data BLOB NOT NULL);
+                        CREATE TABLE history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
+                        CREATE INDEX widget_history ON history(id,seq DESC);
+                        CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
+                        """;
+                    cmd.ExecuteNonQuery();
+                    void Put(string q, string? k, string json)
+                    {
+                        using var ins = sql.CreateCommand();
+                        ins.CommandText = q;
+                        if (k != null)
+                            ins.Parameters.AddWithValue("$id", k);
+                        ins.Parameters.AddWithValue("$data", System.Text.Encoding.UTF8.GetBytes(json));
+                        ins.ExecuteNonQuery();
+                    }
+                    Put("INSERT INTO settings VALUES(1,$data)", null, """{"theme":"dark","pausedGroups":[],"hiddenGroups":[],"quiet":false,"quietFrom":"22:00:00","quietUntil":"08:00:00"}""");
+                    Put("INSERT INTO widgets VALUES($id,$data)", idHex,
+                        $$"""{"id":"{{id}}","name":"v0.1.0 좌석","group":"도서관","url":"https://example.test/seats","target":{"v":1,"autoEligible":true,"tag":"span","path":"span#free","attrs":{"id":"free"},"label":"","title":"","rowKey":"","keyColumn":"","column":"","headers":[],"parentId":"","scope":"","classes":[],"numeric":true,"kind":"value","region":null,"offset":null,"viewport":[1200,800]},"interval":5,"manualOnly":false,"paused":false,"removedAt":null,"compact":true,"columns":[],"rowKeys":[],"limit":8,"rule":{"mode":5,"term":"3","consecutive":1,"cooldownMinutes":0},"layout":{"x":40,"y":60,"width":360,"height":220,"dpi":96,"placed":true,"top":false,"locked":false,"passThrough":false,"hidden":false,"opacity":1,"zoom":1}}""");
+                    Put("INSERT INTO samples VALUES($id,$data)", idHex,
+                        """{"last":null,"attempted":"2026-12-28T00:00:00Z","error":"","networkFailures":0,"missedFrom":null,"missedUntil":null,"added":[],"pending":null,"lastAlert":null,"trend":[10,12]}""");
+                    Put("INSERT INTO history(id,data) VALUES($id,$data)", idHex,
+                        $$"""{"widgetId":"{{id}}","time":"2026-12-28T00:00:00Z","before":"10","after":"12","beforePreview":null,"afterPreview":null,"alert":false,"summary":"증감  +2","alertedAt":null}""");
+                }
+                using var store = new Store(path, new TestProtection());
+                Check(!store.NeedsUpgrade && store.UnreadableCount == 0);
+                var opts = store.Settings();
+                Equal("dark", opts.Theme);
+                Equal((uint)0x0003, opts.HotkeyModifiers);
+                Equal((uint)0x4C, opts.HotkeyKey);
+                Equal(BatteryPolicy.Normal, opts.Battery);
+                Equal(0, opts.Presets.Length);
+                var loaded = store.Widgets().Single();
+                Equal("v0.1.0 좌석", loaded.Name);
+                Equal(CardStyle.Default, loaded.Style.Card);
+                Equal(VisualSensitivity.Normal, loaded.Rule.Sensitivity);
+                Check(loaded.ActiveHours == null && loaded.Layout.MonitorLayouts == null);
+                var obs = store.Last(id);
+                Equal(ErrorKind.None, obs.FailureKind);
+                Equal(2, obs.Trend.Length);
+                Equal(1, store.History(id).Count);
+            }
+            finally { folder.Delete(true); }
+        });
     }
 }

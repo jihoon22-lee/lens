@@ -10,9 +10,17 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts"
+
+
+def project_version():
+    version = ElementTree.parse(ROOT / "Directory.Build.props").findtext(".//Version")
+    if not version:
+        raise SystemExit("Missing Version in Directory.Build.props")
+    return version.strip()
 
 
 def run(*args, cwd=ROOT):
@@ -102,11 +110,12 @@ def main():
     args = parser.parse_args()
     if read("git", "status", "--porcelain"):
         raise SystemExit("Commit the reviewed changes before packaging.")
+    version = project_version()
     commit = read("git", "rev-parse", "HEAD")
     build = commit[:10]
     if args.release:
         build = read("git", "describe", "--exact-match", "--tags", "HEAD")
-        if build != "v0.1.0" or args.qa:
+        if build != f"v{version}" or args.qa:
             raise SystemExit("Unexpected release identity")
     OUT.mkdir(exist_ok=True)
     result = OUT / ("qa-installer" if args.qa else build)
@@ -129,7 +138,7 @@ def main():
                 "-p:SourceRevisionId=" + commit,
                 "-p:DebugType=None",
                 "-p:LensQA=" + str(args.qa).lower(),
-                "-p:Version=0.1.0" if args.release else "-p:Version=0.1.0-dev",
+                f"-p:Version={version}" if args.release else f"-p:Version={version}-dev",
             )
         for path in (root / "host").glob("Lens.Native.*"):
             shutil.copy2(path, payload)
@@ -152,7 +161,7 @@ def main():
                 raise SystemExit("Unexpected Chrome receiver")
             worker.write_text(source.replace(name, name + "_qa"), encoding="utf-8", newline="\n")
             name += "_qa"
-        manifest["version_name"] = "0.1.0" if args.release else f"개발 빌드 {build}"
+        manifest["version_name"] = version if args.release else f"개발 빌드 {build}"
         (extension / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
         )
