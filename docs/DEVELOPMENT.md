@@ -80,10 +80,13 @@ python scripts/package.py
 
 QA 패키지는 별도 설치 경로, 앱 데이터, 수신기 이름과 뮤텍스를 사용합니다. 설치 시험은 파일 해시와 현재 사용자 등록, 실제 Chrome 확장 전송, 앱의 미리보기와 저장, 원본 탭을 닫은 후 1분 주기의 자동 갱신과 변경 기록, 재설치, 제거 후 시험 파일 보존을 확인합니다. 개인용 설치에는 마지막 명령이 만든 `artifacts/<커밋 앞 10자>`의 파일을 사용합니다. [확장과 스토어 준비](../web/store/README.md)
 
-## 첫 공개판
+## 릴리스
 
-[한국어 릴리스 노트 초안](RELEASE.md)에서 검증 결과와 알려진 제한을 갱신하고 공개 전 안내를 제거합니다. 실사용 확인을 마친 뒤 설치 안내와 사이트의 다운로드 링크를 같은 커밋에서 전환합니다.
+[한국어 릴리스 노트](RELEASE.md)와 [실사용 확인 항목](FIELD-TEST.md)에 확인한 범위와 남은 항목을 구분해 기록합니다. main 변경은 PR과 Merge Gate를 거칩니다. PR과 main의 일반 빌드에서는 릴리스를 게시하지 않습니다.
 
-main 변경은 PR과 Merge Gate를 거칩니다. PR이나 main 빌드는 앱 버전이나 릴리스를 만들지 않습니다. 데스크톱에서 실제로 며칠간 사용한 피드백을 반영하고 [실사용 확인 항목](FIELD-TEST.md)을 점검해야 합니다. 실제 로그인과 절전, 모니터 변경은 합성 시험 결과로 대신 판정하지 않습니다.
+정식 태그 v0.1.0이 검토한 커밋과 정확히 일치할 때 `python scripts/package.py --release`로 Windows x64 설치 파일, 개발자 모드용 Chrome 확장 ZIP, SHA256SUMS를 만듭니다. GitHub Releases에 세 파일을 게시한 뒤 공개 파일을 다시 내려받아 해시를 대조합니다. 로컬에서 만든 SHA256SUMS의 해시를 사용해 전용 Windows 러너에서 공개 파일을 다시 검증하고 새 설치와 제거를 시험합니다.
 
-첫 정식 태그는 v0.1.0입니다. 최종 검토한 커밋과 해당 태그가 정확히 일치한 뒤에만 `python scripts/package.py --release`를 사용합니다. Windows x64 설치 파일과 개발자 모드용 확장 ZIP, 체크섬을 GitHub Releases에 올리고 공개 다운로드의 SHA-256과 새 설치를 검증합니다. 웹 스토어 제출 파일과 게시는 별도로 관리합니다.
+```powershell
+$hash = (Get-FileHash .\artifacts\v0.1.0\SHA256SUMS -Algorithm SHA256).Hash
+gh workflow run ci.yml --ref v0.1.0 -f checksums_sha256=$hash
+```

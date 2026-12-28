@@ -8,7 +8,9 @@
 
 ![체험 페이지의 숫자, 예약 표, 상태, 그래프를 배치한 Windows 관리 화면](docs/site/assets/board.png)
 
-**현재는 개인 PC에서 검증 중인 개발 빌드입니다.** 첫 공개판은 실사용 검증을 마친 뒤 v0.1.0으로 제공합니다. 개발 중에는 Git 커밋으로 빌드를 구분합니다.
+**[Windows 11 x64용 lens v0.1.0 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/lens-v0.1.0-win-x64-setup.exe)** · [Chrome 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/lens-v0.1.0-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.1.0)
+
+설치 파일은 코드 서명이 없습니다. 설치 전에 체크섬을 확인하세요. Chrome 확장은 선택 사항입니다.
 
 [설치 방법](docs/INSTALL.md) · [사용 설명서](docs/GUIDE.md) · [개발 환경과 시험](docs/DEVELOPMENT.md) · [개인정보 안내](https://jihoon22-lee.github.io/lens/privacy.html) · [검증 기록](workthrough/implementation.md)
 
@@ -42,6 +44,6 @@ Chrome에서 바로 고르려면 [선택형 확장](docs/INSTALL.md#chrome에서
 
 ## 기여
 
-[개발 안내](docs/DEVELOPMENT.md)에 빌드와 검증 방법이 있습니다. 문제를 제보할 때는 개발 빌드의 커밋과 재현 절차를 적고, 실제 계정 화면이나 사적인 주소 대신 공개 예시를 사용해 주세요.
+[개발 안내](docs/DEVELOPMENT.md)에 빌드와 검증 방법이 있습니다. 문제를 제보할 때는 앱 버전 또는 개발 빌드의 커밋과 재현 절차를 적고, 실제 계정 화면이나 사적인 주소 대신 공개 예시를 사용해 주세요.
 
 [MIT 라이선스](LICENSE) · [외부 구성 요소](THIRD_PARTY_NOTICES.md)
