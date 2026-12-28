@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 
 namespace Lens.Core;
@@ -10,17 +11,30 @@ public interface IProtection
 }
 
 public sealed record Backup(int Version, Options Options, Widget[] Widgets);
+public sealed record RestorePreview(Backup Backup, string[] Added, string[] Changed, string[] ReplacedTargets, int Unchanged);
 public sealed class Store : IDisposable
 {
     readonly SqliteConnection db;
     readonly IProtection protect;
+    readonly HashSet<(Type Kind, string Key)> unreadable = [];
+    public int UnreadableCount => unreadable.Count;
+    public bool SettingsDamaged => unreadable.Contains((typeof(Options), "1"));
+    public bool SampleDamaged(Guid id) => unreadable.Contains((typeof(Observation), id.ToString("N")));
 
     public Store(string path, IProtection protection)
     {
         protect = protection;
-        db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 2 }.ToString());
         db.Open();
         using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(cmd.ExecuteScalar());
+        if (version > 1)
+        {
+            db.Dispose();
+            throw new InvalidDataException("새 버전의 lens에서 만든 데이터입니다.");
+        }
+        NeedsUpgrade = version == 0;
         cmd.CommandText = """
             PRAGMA foreign_keys=ON;
             PRAGMA busy_timeout=3000;
@@ -32,6 +46,13 @@ public sealed class Store : IDisposable
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
+    }
+
+    public bool NeedsUpgrade { get; private set; }
+    public void MarkUpgraded()
+    {
+        Write("PRAGMA user_version=1", null);
+        NeedsUpgrade = false;
     }
 
     byte[] Encode<T>(T value) => protect.Seal(JsonSerializer.SerializeToUtf8Bytes(value, Wire.Json));
@@ -54,31 +75,87 @@ public sealed class Store : IDisposable
         using var cmd = Command(sql, tx, id, data);
         cmd.ExecuteNonQuery();
     }
+    static bool BadData(Exception ex) => ex is JsonException or CryptographicException or InvalidDataException
+        or FormatException or InvalidCastException or ArgumentException or OverflowException;
+
+    static void CheckOptions(Options options)
+    {
+        if (options.Theme is not ("light" or "dark" or "system") || options.PausedGroups == null || options.HiddenGroups == null ||
+            options.HiddenGroups.Concat(options.PausedGroups).Any(group => group is not { Length: > 0 and <= 60 }))
+            throw new InvalidDataException("화면과 그룹 설정을 확인하세요.");
+    }
+    static void CheckRow<T>(T value, string key)
+    {
+        switch (value)
+        {
+            case Widget w:
+                w.Check();
+                if (key != w.Id.ToString("N"))
+                    throw new InvalidDataException();
+                break;
+            case Options options:
+                CheckOptions(options);
+                break;
+            case Observation o:
+                if (o.Error == null || o.Added == null || o.Added.Any(k => k == null) || o.Trend is not { Length: <= 40 } ||
+                    o.NetworkFailures is < 0 or > 3 || o.Attempted > DateTimeOffset.MaxValue.AddDays(-1) ||
+                    o.Pending is { } progress && (progress.Rule == null || progress.NewKeys == null || progress.Hits is < 1 or > 10) ||
+                    o.Last is { } sample && (sample.Reading?.Valid() != true || sample.Image == null || sample.Fingerprint == null || sample.Preview == null))
+                    throw new InvalidDataException();
+                break;
+            case History h:
+                if (h.WidgetId == Guid.Empty || h.Before == null || h.After == null || h.Summary == null)
+                    throw new InvalidDataException();
+                break;
+        }
+    }
+    // Isolate only bad records. A connection, schema or I/O failure must still be reported.
     List<T> Read<T>(string sql, Guid? id = null)
     {
         using var cmd = Command(sql, null, id, null);
         using var rows = cmd.ExecuteReader();
         var result = new List<T>();
         while (rows.Read())
-            result.Add(Decode<T>((byte[])rows[0]));
+        {
+            var key = rows.GetString(1);
+            try
+            {
+                var item = Decode<T>((byte[])rows[0]);
+                CheckRow(item, key);
+                if (item is History h && (rows.IsDBNull(2) || rows.GetString(2) != h.WidgetId.ToString("N")))
+                    throw new InvalidDataException();
+                unreadable.Remove((typeof(T), key));
+                result.Add(item);
+            }
+            catch (Exception ex) when (BadData(ex))
+            {
+                unreadable.Add((typeof(T), key));
+            }
+        }
         return result;
     }
 
-    public IEnumerable<Widget> Widgets() => Read<Widget>("SELECT config FROM widgets ORDER BY rowid");
-    public Observation Last(Guid id) => Read<Observation>("SELECT data FROM samples WHERE id=$id", id).SingleOrDefault() ?? new();
-    public Options Settings() => Read<Options>("SELECT data FROM settings").SingleOrDefault() ?? new();
+    public IEnumerable<Widget> Widgets() => Read<Widget>("SELECT config,id FROM widgets ORDER BY rowid");
+    public Observation Last(Guid id)
+    {
+        var state = Read<Observation>("SELECT data,id FROM samples WHERE id=$id", id).SingleOrDefault();
+        return state ?? (SampleDamaged(id) ? new() { Error = "저장한 값을 읽을 수 없습니다. 원본을 확인하고 다시 갱신하세요." } : new());
+    }
+    public Options Settings() => Read<Options>("SELECT data,CAST(id AS TEXT) FROM settings").SingleOrDefault() ?? new();
     public long HistoryRevision { get; private set; }
     public IReadOnlyList<History> History(Guid? id = null) =>
-        Read<History>(id.HasValue ? "SELECT data FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50" :
-            "SELECT data FROM history ORDER BY seq DESC LIMIT 100", id);
+        Read<History>(id.HasValue ? "SELECT data,CAST(seq AS TEXT),id FROM history WHERE id=$id ORDER BY seq DESC LIMIT 50" :
+            "SELECT data,CAST(seq AS TEXT),id FROM history ORDER BY seq DESC LIMIT 100", id);
 
-    public void Save(Options options) => WriteOptions(options, null);
+    public void Save(Options options)
+    {
+        WriteOptions(options, null);
+        unreadable.Remove((typeof(Options), "1"));
+    }
 
     void WriteOptions(Options options, SqliteTransaction? tx)
     {
-        if (options.Theme is not ("light" or "dark" or "system") || options.PausedGroups == null || options.HiddenGroups == null ||
-            options.HiddenGroups.Concat(options.PausedGroups).Any(group => group is not { Length: > 0 and <= 60 }))
-            throw new InvalidDataException("테마를 확인하세요.");
+        CheckOptions(options);
         Write("INSERT OR REPLACE INTO settings VALUES(1,$data)", tx, null, Encode(options));
     }
 
@@ -102,6 +179,8 @@ public sealed class Store : IDisposable
         if (confirmSince.HasValue && sample?.LastAlert is { } stamp)
             Confirm(tx, widget.Id, confirmSince.Value, stamp);
         tx.Commit();
+        if (sample != null)
+            unreadable.Remove((typeof(Observation), widget.Id.ToString("N")));
         if (change != null || confirmSince.HasValue)
             HistoryRevision++;
     }
@@ -112,7 +191,10 @@ public sealed class Store : IDisposable
         using var cmd = Command("SELECT data FROM history WHERE id=$id ORDER BY seq DESC LIMIT 1", tx, id, null);
         if (cmd.ExecuteScalar() is not byte[] data)
             return;
-        var latest = Decode<History>(data);
+        History latest;
+        try
+        { latest = Decode<History>(data); }
+        catch (Exception ex) when (BadData(ex)) { return; }
         if (latest.Time < since || latest.Alert)
             return;
         Write("UPDATE history SET data=$data WHERE seq=(SELECT MAX(seq) FROM history WHERE id=$id)", tx, id,
@@ -150,6 +232,8 @@ public sealed class Store : IDisposable
                 Confirm(tx, item.id, since, stamp);
         }
         tx.Commit();
+        foreach (var item in valid)
+            unreadable.Remove((typeof(Observation), item.id.ToString("N")));
         if (valid.Any(x => x.change != null || updates[x.id].ConfirmSince != null))
             HistoryRevision++;
         return valid.Select(item => item.id).ToArray();
@@ -164,34 +248,86 @@ public sealed class Store : IDisposable
         tx.Commit();
         HistoryRevision++;
     }
-    public byte[] Export() => Encode(new Backup(1, Settings(), Widgets().Where(w => w.RemovedAt == null).ToArray()));
+    public byte[] Export() => Export(Settings(), Widgets());
+    public byte[] Export(Options options, IEnumerable<Widget> widgets)
+    {
+        var data = Encode(new Backup(1, options, widgets.Where(w => w.RemovedAt == null).ToArray()));
+        if (data.Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("백업이 너무 큽니다.");
+        return data;
+    }
     public Backup PreviewBackup(byte[] bytes)
     {
         if (bytes.Length > 16 * 1024 * 1024)
             throw new InvalidDataException("백업이 너무 큽니다.");
-        var backup = Decode<Backup>(bytes);
+        return Validate(Decode<Backup>(bytes));
+    }
+    static Backup Validate(Backup backup)
+    {
         if (backup.Version != 1 || backup.Widgets == null || backup.Options == null ||
-           backup.Widgets.Select(w => w.Id).Distinct().Count() != backup.Widgets.Length)
+            backup.Widgets.Any(w => w == null || w.RemovedAt != null) ||
+            backup.Widgets.Select(w => w.Id).Distinct().Count() != backup.Widgets.Length)
             throw new InvalidDataException("호환되지 않는 백업입니다.");
+        CheckOptions(backup.Options);
         foreach (var w in backup.Widgets)
             w.Check();
         return backup;
     }
+    static bool SameTarget(Widget old, Widget next) => old.Url == next.Url &&
+        JsonSerializer.Serialize(old.Target with { AutoEligible = null }, Wire.Json) ==
+        JsonSerializer.Serialize(next.Target with { AutoEligible = null }, Wire.Json);
 
-    // Merge by id. Keep unrelated widgets and the local change history.
-    public void Restore(Backup data)
+    public RestorePreview PlanRestore(Backup data)
     {
+        Validate(data);
+        var current = Widgets().ToDictionary(w => w.Id);
+        var added = new List<string>();
+        var changed = new List<string>();
+        var conflicts = new List<string>();
+        var items = data.Widgets.Select(w =>
+        {
+            if (unreadable.Contains((typeof(Widget), w.Id.ToString("N"))))
+                throw new InvalidDataException("읽을 수 없는 기존 위젯과 충돌합니다. 원본 자료를 보존했습니다.");
+            if (!current.TryGetValue(w.Id, out var old))
+                added.Add(w.Name);
+            else
+            {
+                if (!SameTarget(old, w))
+                    conflicts.Add(w.Name);
+                else if (!old.Target.CanRefresh)
+                    w = w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true };
+                if (JsonSerializer.Serialize(old, Wire.Json) != JsonSerializer.Serialize(w, Wire.Json))
+                    changed.Add(w.Name);
+            }
+            return w;
+        }).ToArray();
+        return new(data with { Widgets = items }, added.ToArray(), changed.ToArray(), conflicts.ToArray(),
+            items.Length - added.Count - changed.Count);
+    }
+
+    // The preview is advisory. Validate again before committing and return the
+    // effective settings so the UI cannot accidentally re-enable a restricted target.
+    public Backup Restore(Backup data)
+    {
+        var safe = PlanRestore(data).Backup;
         var current = Widgets().ToDictionary(x => x.Id);
         using var tx = db.BeginTransaction();
-        WriteOptions(data.Options, tx);
-        foreach (var w in data.Widgets)
+        WriteOptions(safe.Options, tx);
+        var reset = new List<Guid>();
+        foreach (var w in safe.Widgets)
         {
-            if (current.TryGetValue(w.Id, out var old) && (old.Url != w.Url ||
-               JsonSerializer.Serialize(old.Target, Wire.Json) != JsonSerializer.Serialize(w.Target, Wire.Json)))
+            if (current.TryGetValue(w.Id, out var old) && !SameTarget(old, w))
+            {
                 Write("DELETE FROM samples WHERE id=$id", tx, w.Id);
+                reset.Add(w.Id);
+            }
             SaveConfig(w, tx);
         }
         tx.Commit();
+        unreadable.Remove((typeof(Options), "1"));
+        foreach (var id in reset)
+            unreadable.Remove((typeof(Observation), id.ToString("N")));
+        return safe;
     }
     public void Dispose() => db.Dispose();
 }

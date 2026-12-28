@@ -111,9 +111,11 @@ internal sealed partial class ManagerWindow
                 Warn(this, "시각을 24시간 형식으로 적으세요. 예를 들어 22:30입니다.");
                 return;
             }
+            var previousStartup = Win.Startup;
+            var changedStartup = startup.IsChecked != previousStartup;
             try
             {
-                if (startup.IsChecked != Win.Startup)
+                if (changedStartup)
                     Win.SetStartup(startup.IsChecked == true);
                 Space.Configure(options with
                 {
@@ -124,7 +126,16 @@ internal sealed partial class ManagerWindow
                 });
                 status.Text = "설정을 저장했습니다.";
             }
-            catch (Exception) { Warn(this, "설정과 시작 프로그램 권한을 확인하세요."); }
+            catch (Exception)
+            {
+                if (changedStartup && previousStartup != Win.Startup)
+                {
+                    try
+                    { Win.SetStartup(previousStartup); }
+                    catch (Exception) { Warn(this, "이전 시작 프로그램 설정을 복구할 수 없습니다. Windows 설정을 확인하세요."); return; }
+                }
+                Warn(this, "설정을 저장할 수 없습니다. 디스크 여유 공간과 접근 권한을 확인하세요.");
+            }
         }, "Primary");
         var general = Col(Txt("화면과 시작", 16, "Ink", true).Marg(bottom: 13), theme, startup.Marg(top: 12),
             Txt(shell.ShortcutRegistered ? "Ctrl + Alt + L   위젯 모아 보기 / 숨기기" : "단축키를 등록할 수 없습니다. 트레이 메뉴에서 위젯을 표시하세요.",
@@ -180,13 +191,14 @@ internal sealed partial class ManagerWindow
         {
             if (new FileInfo(dlg.FileName).Length > 16 * 1024 * 1024)
                 throw new InvalidDataException();
-            var data = Space.Store.PreviewBackup(File.ReadAllBytes(dlg.FileName));
-            if (!Ask(this, $"위젯 {data.Widgets.Length}개의 설정과 표시 위치를 복원할까요? 같은 위젯의 현재 설정은 대체하고 다른 위젯은 유지합니다."))
+            var plan = Space.Store.PlanRestore(Space.Store.PreviewBackup(File.ReadAllBytes(dlg.FileName)));
+            if (!ConfirmRestore(plan))
                 return;
-            Space.Restore(data);
+            Space.Restore(plan.Backup);
             shell.Relocate();
             Redraw(true);
         }
+        catch (InvalidDataException ex) { Warn(this, ex.Message); }
         catch (Exception) { Warn(this, "복원할 수 없습니다. 같은 PC와 Windows 계정에서 만든 백업인지 확인하세요."); }
     }
 }

@@ -84,6 +84,8 @@ internal sealed class Renderer(string folder) : IDisposable
             var timer = Stopwatch.StartNew();
             while (!disposed && waiting.Count > 0 && timer.Elapsed < TimeSpan.FromSeconds(12))
             {
+                if (surface.Failed)
+                    throw new LensException("브라우저가 중단됐습니다. 다시 갱신하세요.");
                 if (!Wire.SamePage(first.Url, surface.Page.Source))
                     throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
                 if ((await tools.Eval("Array.from(document.querySelectorAll('input[type=password]')).some(x=>x.getClientRects().length>0)")).GetBoolean())
@@ -128,6 +130,8 @@ internal sealed class Renderer(string folder) : IDisposable
                     if (!Ready(c) || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
                         continue;
                     var sample = await Task.Run(() => Images.Make(b.Reading, image), cancellation);
+                    if (surface.Failed)
+                        throw new LensException("브라우저가 중단됐습니다. 다시 갱신하세요.");
                     foreach (var w in eligible)
                         Finish(w, sample);
                 }
@@ -141,7 +145,8 @@ internal sealed class Renderer(string folder) : IDisposable
         catch (Exception ex)
         {
             foreach (var w in waiting.Values.ToArray())
-                Finish(w, null, Error(ex), transient: ex is NetworkFailure or TimeoutException);
+                Finish(w, null, surface?.Failed == true ? "브라우저가 중단됐습니다. 다시 갱신하세요." : Error(ex),
+                    transient: surface?.Failed != true && ex is NetworkFailure or TimeoutException);
         }
         finally
         {

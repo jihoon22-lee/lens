@@ -34,6 +34,12 @@ internal static class Program
                     case ["--verify-import"]:
                         await ChromeImport.Verify();
                         break;
+                    case ["--process-recovery"]:
+                        await RecoveryTest.ProcessRecovery();
+                        break;
+                    case ["--visible"]:
+                        await FieldTest.Visible();
+                        break;
                     case ["--recovery"]:
                         await TestRecovery();
                         break;

@@ -16,6 +16,8 @@ internal sealed class RenderSurface : IDisposable
         Height = 800
     });
     CoreWebView2Controller? controller;
+    public bool Failed { get; private set; }
+    public event Action? ProcessLost;
     public CoreWebView2 Page => controller!.CoreWebView2;
     public async Task Start(CoreWebView2Environment environment)
     {
@@ -24,6 +26,15 @@ internal sealed class RenderSurface : IDisposable
         controller.Bounds = new Rectangle(0, 0, 1200, 800);
         controller.IsVisible = true;
         PageTools.Configure(Page, false);
+        Page.ProcessFailed += (_, e) =>
+        {
+            if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
+                CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                Failed = true;
+                ProcessLost?.Invoke();
+            }
+        };
         // These filters belong to the background document only. Interactive login
         // and forms in the user's browser use a different WebView2 controller.
         Page.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
@@ -65,6 +76,8 @@ internal sealed class RenderSurface : IDisposable
                 loaded.TrySetException(new LensException("사이트 주소가 바뀌었습니다. 원본에서 로그인을 확인하세요."));
             }
         }
+        void Interrupted() => loaded.TrySetException(new LensException("브라우저가 중단됐습니다. 다시 갱신하세요."));
+        ProcessLost += Interrupted;
         Page.NavigationCompleted += Complete;
         Page.NavigationStarting += CheckOrigin;
         try
@@ -75,15 +88,21 @@ internal sealed class RenderSurface : IDisposable
         }
         finally
         {
-            Page.NavigationCompleted -= Complete;
-            Page.NavigationStarting -= CheckOrigin;
+            ProcessLost -= Interrupted;
+            if (!Failed)
+            {
+                Page.NavigationCompleted -= Complete;
+                Page.NavigationStarting -= CheckOrigin;
+            }
         }
     }
 
     public Task<byte[]> Capture(Clip area) => PageTools.Capture(Page, area);
     public void Dispose()
     {
-        controller?.Close();
-        source.Dispose();
+        try
+        { controller?.Close(); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+        finally { source.Dispose(); }
     }
 }
