@@ -17,6 +17,7 @@ public sealed class Store : IDisposable
     readonly SqliteConnection db;
     readonly IProtection protect;
     readonly HashSet<(Type Kind, string Key)> unreadable = [];
+    int writeCount;
     public int UnreadableCount => unreadable.Count;
     public bool SettingsDamaged => unreadable.Contains((typeof(Options), "1"));
     public bool SampleDamaged(Guid id) => unreadable.Contains((typeof(Observation), id.ToString("N")));
@@ -36,6 +37,7 @@ public sealed class Store : IDisposable
         }
         NeedsUpgrade = version == 0;
         cmd.CommandText = """
+            PRAGMA auto_vacuum=INCREMENTAL;
             PRAGMA foreign_keys=ON;
             PRAGMA busy_timeout=3000;
             PRAGMA journal_mode=WAL;
@@ -97,7 +99,7 @@ public sealed class Store : IDisposable
                 CheckOptions(options);
                 break;
             case Observation o:
-                if (o.Error == null || o.Added == null || o.Added.Any(k => k == null) || o.Trend is not { Length: <= 40 } ||
+                if (o.Error == null || !Enum.IsDefined(o.FailureKind) || o.Added == null || o.Added.Any(k => k == null) || o.Trend is not { Length: <= 40 } ||
                     o.NetworkFailures is < 0 or > 3 || o.Attempted > DateTimeOffset.MaxValue.AddDays(-1) ||
                     o.Pending is { } progress && (progress.Rule == null || progress.NewKeys == null || progress.Hits is < 1 or > 10) ||
                     o.Last is { } sample && (sample.Reading?.Valid() != true || sample.Image == null || sample.Fingerprint == null || sample.Preview == null))
@@ -139,7 +141,9 @@ public sealed class Store : IDisposable
     public Observation Last(Guid id)
     {
         var state = Read<Observation>("SELECT data,id FROM samples WHERE id=$id", id).SingleOrDefault();
-        return state ?? (SampleDamaged(id) ? new() { Error = "저장한 값을 읽을 수 없습니다. 원본을 확인하고 다시 갱신하세요." } : new());
+        return state ?? (SampleDamaged(id)
+            ? new() { Error = "저장한 값을 읽을 수 없습니다. 원본을 확인하고 다시 갱신하세요.", FailureKind = ErrorKind.Storage }
+            : new());
     }
     public Options Settings() => Read<Options>("SELECT data,CAST(id AS TEXT) FROM settings").SingleOrDefault() ?? new();
     public long HistoryRevision { get; private set; }
@@ -236,10 +240,11 @@ public sealed class Store : IDisposable
             unreadable.Remove((typeof(Observation), item.id.ToString("N")));
         if (valid.Any(x => x.change != null || updates[x.id].ConfirmSince != null))
             HistoryRevision++;
+        MaybeMaintain(valid.Length);
         return valid.Select(item => item.id).ToArray();
     }
 
-    public void Delete(Guid id) { Write("DELETE FROM widgets WHERE id=$id", null, id); HistoryRevision++; }
+    public void Delete(Guid id) { Write("DELETE FROM widgets WHERE id=$id", null, id); HistoryRevision++; MaybeMaintain(10); }
     public void ClearHistory(IEnumerable<Guid> ids)
     {
         using var tx = db.BeginTransaction();
@@ -247,6 +252,26 @@ public sealed class Store : IDisposable
             Write("DELETE FROM history WHERE id=$id", tx, id);
         tx.Commit();
         HistoryRevision++;
+        MaybeMaintain(20);
+    }
+
+    void MaybeMaintain(int weight)
+    {
+        writeCount += weight;
+        if (writeCount < 40)
+            return;
+        writeCount = 0;
+        Maintain();
+    }
+
+    public void Maintain()
+    {
+        try
+        {
+            Write("PRAGMA wal_checkpoint(PASSIVE)", null);
+            Write("PRAGMA incremental_vacuum(64)", null);
+        }
+        catch (SqliteException) { }
     }
     public byte[] Export() => Export(Settings(), Widgets());
     public byte[] Export(Options options, IEnumerable<Widget> widgets)

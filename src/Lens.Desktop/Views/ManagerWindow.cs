@@ -375,7 +375,8 @@ internal sealed partial class ManagerWindow : Window
         if (state.Error != "")
         {
             panel.Children.Add(Txt(state.Error, 12, "Warning", wrap: true).Marg(top: 6));
-            panel.Children.Add(Row(Btn("원본 확인", () => shell.OpenSource(id), "Quiet"),
+            var primaryLabel = state.FailureKind == ErrorKind.AuthRequired ? "로그인하고 다시 확인" : "원본 확인";
+            panel.Children.Add(Row(Btn(primaryLabel, () => shell.OpenSource(id), "Quiet"),
                 Btn("다시 선택", () => shell.Browse(w.Url, w, true), "Quiet")));
         }
         if (!w.Target.CanRefresh && state.Error == "")

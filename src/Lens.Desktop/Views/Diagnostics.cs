@@ -42,8 +42,17 @@ internal sealed partial class ManagerWindow
         });
         open.IsEnabled = Directory.Exists(Space.Recovery.DirectoryPath);
         data.Children.Add(Row(open.Marg(right: 8), Btn("백업 복원", Restore)).Marg(top: 12));
+        var events = Col(Txt("최근 시스템 이벤트", 16, "Ink", true),
+            Txt("오류 범주와 시각만 보관합니다. 주소·위젯 이름·웹 내용은 기록하지 않습니다.", 12, "Muted", wrap: true).Marg(top: 6));
+        var recent = Space.Diagnostics.Snapshot().Take(20).ToArray();
+        if (recent.Length == 0)
+            events.Children.Add(Txt("기록된 시스템 이벤트가 없습니다.", 13, "Soft").Marg(top: 10));
+        else
+            foreach (var ev in recent)
+                events.Children.Add(Line(Txt(ev.Category + "  ·  " + ev.Code, 13, "Soft"),
+                    right: Txt(ev.Time.LocalDateTime.ToString("MM.dd HH:mm:ss"), 12, "Muted")).Marg(top: 8));
         var head = Line(Txt("로컬 진단", 25, "Ink", true), right: Btn("새로고침", () => Redraw(true), "Quiet", "\uE72C"));
-        return Line(Scroll(Col(Box(live, pad: 18), Box(data, pad: 18).Marg(top: 14)).Marg(right: 10)),
+        return Line(Scroll(Col(Box(live, pad: 18), Box(data, pad: 18).Marg(top: 14), Box(events, pad: 18).Marg(top: 14)).Marg(right: 10)),
             top: Col(head, Txt("이 PC에서만 확인하며 외부로 전송하지 않습니다.", 13, "Muted", wrap: true).Marg(top: 6, bottom: 15)));
     }
 

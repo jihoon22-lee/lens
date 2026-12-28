@@ -5,9 +5,32 @@ namespace Lens.Desktop.Browser;
 
 internal sealed class NetworkFailure(string message) : Exception(message);
 
+internal sealed class AuthRequiredException(string message) : Exception(message);
+
 /// One nonactivating render target. Never displayed, not a child of the manager or a widget.
 internal sealed class RenderSurface : IDisposable
 {
+    static readonly string[] AuthPathTokens =
+        ["/login", "/signin", "/sign-in", "/log-in", "/auth", "/oauth", "/sso", "/session/new", "/account/login"];
+    static readonly string[] AuthHostTokens =
+        ["login.", "signin.", "auth.", "sso.", "oauth.", "accounts.", "nid."];
+
+    internal static bool LooksLikeAuthUrl(string originalUrl, string currentUrl)
+    {
+        if (!Wire.IsWeb(currentUrl))
+            return false;
+        var current = new Uri(currentUrl);
+        var path = current.AbsolutePath.ToLowerInvariant();
+        if (AuthPathTokens.Any(token => path.Contains(token, StringComparison.Ordinal)))
+            return true;
+        if (!Wire.SameSite(originalUrl, currentUrl))
+        {
+            var host = current.Host.ToLowerInvariant();
+            if (AuthHostTokens.Any(token => host.StartsWith(token, StringComparison.Ordinal) || host.Contains("." + token, StringComparison.Ordinal)))
+                return true;
+        }
+        return false;
+    }
     readonly HwndSource source = new(new HwndSourceParameters("Lens.Offscreen")
     {
         WindowStyle = unchecked((int)0x80000000),
@@ -62,7 +85,7 @@ internal sealed class RenderSurface : IDisposable
         void Complete(object? s, CoreWebView2NavigationCompletedEventArgs e)
         {
             if (e.HttpStatusCode is 401 or 403)
-                loaded.TrySetException(new LensException("로그인 또는 접근 권한을 확인하세요."));
+                loaded.TrySetException(new AuthRequiredException("로그인 또는 접근 권한을 확인하세요."));
             else if (!e.IsSuccess || e.HttpStatusCode is 408 or 429 or >= 500)
                 loaded.TrySetException(new NetworkFailure("사이트에 연결하지 못했습니다. 잠시 후 다시 시도합니다."));
             else
@@ -73,7 +96,9 @@ internal sealed class RenderSurface : IDisposable
             if (!Wire.SameSite(url, e.Uri))
             {
                 e.Cancel = true;
-                loaded.TrySetException(new LensException("사이트 주소가 바뀌었습니다. 원본에서 로그인을 확인하세요."));
+                loaded.TrySetException(LooksLikeAuthUrl(url, e.Uri)
+                    ? new AuthRequiredException("로그인이 필요합니다. 원본에서 로그인한 뒤 다시 확인하세요.")
+                    : new LensException("사이트 주소가 바뀌었습니다. 원본에서 로그인을 확인하세요."));
             }
         }
         void Interrupted() => loaded.TrySetException(new LensException("브라우저가 중단됐습니다. 다시 갱신하세요."));

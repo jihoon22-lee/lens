@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Windows.Threading;
 using Lens.Desktop.Browser;
 
@@ -9,7 +10,9 @@ internal sealed class Workspace : IDisposable
     public readonly Store Store;
     public readonly Renderer Renderer;
     public readonly RecoveryFiles Recovery;
+    public readonly DiagnosticLog Diagnostics = new();
     bool layoutSaved;
+    CancellationTokenSource? wakeWait;
     public string RecoveryWarning { get; private set; } = "";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly Dictionary<Guid, Widget> widgets = [];
@@ -30,7 +33,7 @@ internal sealed class Workspace : IDisposable
         Directory.CreateDirectory(folder);
         Recovery = new RecoveryFiles(folder);
         Store = new Store(Path.Combine(folder, "board.sqlite"), new LocalProtection());
-        Renderer = new Renderer(Path.Combine(folder, "Browser"));
+        Renderer = new Renderer(Path.Combine(folder, "Browser"), Diagnostics);
         Options = Store.Settings();
         foreach (var widget in Store.Widgets())
         {
@@ -60,10 +63,18 @@ internal sealed class Workspace : IDisposable
         }
         timer.Tick += (_, _) => Tick();
     }
-    void SaveRecovery()
+    void SaveRecovery(bool nonFatal = false)
     {
-        Recovery.Save(Store.Export(Options, Widgets));
-        RecoveryWarning = "";
+        try
+        {
+            Recovery.Save(Store.Export(Options, Widgets));
+            RecoveryWarning = "";
+        }
+        catch (Exception ex) when (nonFatal && ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidDataException)
+        {
+            Diagnostics.Record("recovery", ex.GetType().Name);
+            RecoveryWarning = "복구용 자동 백업을 저장하지 못했습니다. 디스크 공간과 권한을 확인하세요.";
+        }
     }
     public void Start()
     {
@@ -120,7 +131,7 @@ internal sealed class Workspace : IDisposable
     {
         if (widgets.TryGetValue(w.Id, out var previous) && previous != w && (invalidate || !layoutSaved))
         {
-            SaveRecovery();
+            SaveRecovery(nonFatal: !invalidate);
             if (!invalidate)
                 layoutSaved = true;
         }
@@ -272,6 +283,12 @@ internal sealed class Workspace : IDisposable
     {
         if (closed)
             return;
+        var available = MarkResumed();
+        _ = Refresh(available);
+        PlanNextTick();
+    }
+    Widget[] MarkResumed()
+    {
         var available = widgets.Values.Where(CanSchedule).ToArray();
         var now = DateTimeOffset.UtcNow;
         lastTick = now;
@@ -283,8 +300,60 @@ internal sealed class Workspace : IDisposable
             Invalidate(w.Id);
             retryAfterResume.Add(w.Id);
         }
-        _ = Refresh(available);
+        return available;
+    }
+    // Wait briefly after OS wake so Wi-Fi/DHCP can reassociate instead of
+    // forcing every widget into transient failure backoff at t=0ms.
+    public async Task ResumeAfterWake(Func<bool>? networkReady = null, int maxWaitMs = 5000, int settleMs = 1200)
+    {
+        if (closed)
+            return;
+        Diagnostics.Record("power", "wake_resume");
+        wakeWait?.Cancel();
+        wakeWait?.Dispose();
+        var wait = wakeWait = new CancellationTokenSource();
+        MarkResumed();
         PlanNextTick();
+        var check = networkReady ?? NetworkInterface.GetIsNetworkAvailable;
+        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(Math.Max(0, maxWaitMs));
+        try
+        {
+            while (!closed && !check() && DateTimeOffset.UtcNow < deadline)
+                await Task.Delay(250, wait.Token);
+            if (!closed && settleMs > 0)
+                await Task.Delay(settleMs, wait.Token);
+        }
+        catch (OperationCanceledException) { return; }
+        if (closed || wait.IsCancellationRequested)
+            return;
+        var ready = widgets.Values.Where(CanSchedule).ToArray();
+        _ = Refresh(ready);
+        PlanNextTick();
+    }
+    public void OnNetworkAvailable()
+    {
+        if (closed)
+            return;
+        var stalled = widgets.Values.Where(w => CanSchedule(w) && Last(w.Id).NetworkFailures > 0).ToArray();
+        if (stalled.Length == 0)
+            return;
+        Diagnostics.Record("network", "network_restored");
+        foreach (var w in stalled)
+            observations[w.Id] = Last(w.Id) with { NetworkFailures = 0 };
+        _ = Refresh(stalled);
+        PlanNextTick();
+    }
+    public Task RefreshSiteAuthFailures(string url)
+    {
+        if (closed || !Wire.IsWeb(url))
+            return Task.CompletedTask;
+        var targets = widgets.Values
+            .Where(w => CanSchedule(w) && Wire.SameSite(w.Url, url) && Last(w.Id).FailureKind == ErrorKind.AuthRequired)
+            .ToArray();
+        if (targets.Length == 0)
+            return Task.CompletedTask;
+        Diagnostics.Record("refresh", "auth_recheck");
+        return Refresh(targets);
     }
     public Task RefreshOne(Widget w) => Find(w.Id) is { } latest ? Refresh([latest]) : Task.CompletedTask;
     public Task RefreshVisible() => Refresh(widgets.Values.Where(CanSchedule));
@@ -337,6 +406,7 @@ internal sealed class Workspace : IDisposable
                         Attempted = completed,
                         Pending = null,
                         Error = result.Error,
+                        FailureKind = result.FailureKind,
                         NetworkFailures = result.Transient ? Math.Min(3, state.NetworkFailures + 1) : 0
                     }, null, false);
                 }
@@ -350,9 +420,15 @@ internal sealed class Workspace : IDisposable
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
+            Diagnostics.Record("storage", ex.GetType().Name);
             foreach (var w in batch)
                 if (!closed && widgets.ContainsKey(w.Id) && versions.GetValueOrDefault(w.Id) == expected[w.Id])
-                    observations[w.Id] = Last(w.Id) with { Attempted = DateTimeOffset.UtcNow, Error = "마지막 결과를 저장하지 못했습니다." };
+                    observations[w.Id] = Last(w.Id) with
+                    {
+                        Attempted = DateTimeOffset.UtcNow,
+                        Error = "마지막 결과를 저장하지 못했습니다.",
+                        FailureKind = ErrorKind.Storage
+                    };
         }
         finally
         {
@@ -380,7 +456,7 @@ internal sealed class Workspace : IDisposable
         if (Paused(w))
             return w.Paused ? "일시정지" : "그룹 일시정지";
         if (state.Error.Length > 0)
-            return "확인 필요";
+            return state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요" : "확인 필요";
         if (w.DirectOnly)
             return "Chrome에서 직접 갱신";
         return state.Last == null ? "첫 확인 대기" : Time(state.Last.Time) + " 확인";
@@ -404,6 +480,8 @@ internal sealed class Workspace : IDisposable
     {
         closed = true;
         timer.Stop();
+        wakeWait?.Cancel();
+        wakeWait?.Dispose();
         foreach (var source in pending.Values.Distinct().ToArray())
             source.Cancel();
         Renderer.Dispose();

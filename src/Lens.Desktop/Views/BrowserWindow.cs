@@ -21,6 +21,7 @@ internal sealed class BrowserWindow : Window
     int generation;
     bool highlight, reselect;
     public Guid? SavedId { get; private set; }
+    public string? VisitedUrl { get; private set; }
     public BrowserWindow(Workspace workspace, string start, Widget? original = null, bool highlight = false, bool reselect = false)
     {
         this.space = workspace;
@@ -56,7 +57,14 @@ internal sealed class BrowserWindow : Window
             return;
         web = page.CoreWebView2;
         PageTools.Configure(web, true);
-        web.SourceChanged += (_, _) => { if (Wire.IsWeb(web.Source)) address.Text = web.Source; };
+        web.SourceChanged += (_, _) =>
+        {
+            if (Wire.IsWeb(web.Source))
+            {
+                address.Text = web.Source;
+                VisitedUrl = web.Source;
+            }
+        };
         web.NavigationStarting += (_, _) =>
         {
             generation++;

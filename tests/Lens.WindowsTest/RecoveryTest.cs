@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -199,8 +200,14 @@ internal static class RecoveryTest
                 await space.RefreshOne(widget);
                 var state = space.Last(widget.Id);
                 var failures = mode switch { Page.Unavailable => 1, Page.Offline => 2, _ => 0 };
-                if (state.NetworkFailures != failures)
-                    throw new Exception($"Incorrect backoff for {mode}: {state.NetworkFailures} / {state.Error}");
+                var expectedKind = mode switch
+                {
+                    Page.Unavailable or Page.Offline => ErrorKind.Network,
+                    Page.Redirect or Page.SignIn => ErrorKind.AuthRequired,
+                    _ => ErrorKind.None
+                };
+                if (state.NetworkFailures != failures || state.FailureKind != expectedKind)
+                    throw new Exception($"Incorrect failure classification for {mode}: {state.NetworkFailures} / {state.FailureKind} / {state.Error}");
                 if (state.Last != initial.Last || state.Error.Length == 0 || state.Attempted <= initial.Attempted || alerts != 0)
                     throw new Exception($"Lost last known good sample after {mode}");
             }
@@ -284,6 +291,43 @@ internal static class RecoveryTest
             resumed.AddOrEdit(widget, state.Last, reset: true);
             if (resumed.Find(widget.Id)!.DirectOnly || alerts != 2)
                 throw new Exception("explicit reselection did not reset the baseline");
+            site.Mode = Page.SignIn;
+            await resumed.RefreshOne(widget);
+            if (resumed.Last(widget.Id).FailureKind != ErrorKind.AuthRequired)
+                throw new Exception("auth failure kind not recorded");
+            site.Mode = Page.Ready;
+            await resumed.RefreshSiteAuthFailures(site.Address);
+            if (resumed.Last(widget.Id).Error != "" || resumed.Last(widget.Id).FailureKind != ErrorKind.None)
+                throw new Exception("site auth recovery did not refresh widget");
+            site.Mode = Page.Unavailable;
+            await resumed.RefreshOne(widget);
+            if (resumed.Last(widget.Id).NetworkFailures != 1)
+                throw new Exception("expected transient failure backoff");
+            site.Mode = Page.Ready;
+            resumed.OnNetworkAvailable();
+            clock.Restart();
+            while (resumed.IsBusy(widget.Id))
+            {
+                if (clock.Elapsed.TotalSeconds > 30)
+                    throw new Exception("network restore refresh timed out");
+                await Task.Delay(100);
+            }
+            if (resumed.Last(widget.Id).Error != "" || resumed.Last(widget.Id).NetworkFailures != 0)
+                throw new Exception("network restore did not clear backoff");
+            bool netUp = false;
+            var wakeTask = resumed.ResumeAfterWake(() => netUp, maxWaitMs: 900, settleMs: 60);
+            await Task.Delay(150);
+            netUp = true;
+            await wakeTask;
+            clock.Restart();
+            while (resumed.IsBusy(widget.Id))
+            {
+                if (clock.Elapsed.TotalSeconds > 30)
+                    throw new Exception("wake refresh timed out");
+                await Task.Delay(100);
+            }
+            if (resumed.Last(widget.Id).Error != "" || !resumed.Diagnostics.Snapshot().Any(e => e.Category == "power" && e.Code == "wake_resume"))
+                throw new Exception("wake recovery or diagnostic event missing");
         }
         Console.WriteLine("Late content, background request policy, HTTP and network failures, redirects, sign-in, gap and alert recovery OK");
     }

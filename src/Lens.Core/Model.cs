@@ -124,6 +124,12 @@ public sealed record Options
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
         ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
 }
+public sealed record SavedRect(int X, int Y, int Width, int Height, double Dpi)
+{
+    public bool Valid() => X is >= -200000 and <= 200000 && Y is >= -200000 and <= 200000 &&
+        Width is >= 100 and <= 16384 && Height is >= 60 and <= 16384 && Dpi is >= 48 and <= 960;
+}
+
 public sealed record Position
 {
     // Native screen pixels. Restored against the current monitor work areas.
@@ -139,6 +145,59 @@ public sealed record Position
     public bool Hidden { get; init; }
     public double Opacity { get; init; } = 1;
     public double Zoom { get; init; } = 1;
+    public Dictionary<string, SavedRect>? MonitorLayouts { get; init; }
+
+    public Position ForTopology(string? topology)
+    {
+        if (string.IsNullOrEmpty(topology) || MonitorLayouts == null ||
+            !MonitorLayouts.TryGetValue(topology, out var saved) || !saved.Valid())
+            return this;
+        return this with
+        {
+            Placed = true,
+            X = saved.X,
+            Y = saved.Y,
+            Width = saved.Width,
+            Height = saved.Height,
+            Dpi = saved.Dpi
+        };
+    }
+
+    public Position RememberTopology(string? topology)
+    {
+        if (string.IsNullOrEmpty(topology) || !Placed)
+            return this;
+        var next = MonitorLayouts == null
+            ? new Dictionary<string, SavedRect>(StringComparer.Ordinal)
+            : new Dictionary<string, SavedRect>(MonitorLayouts, StringComparer.Ordinal);
+        next[topology] = new SavedRect(X, Y, Width, Height, Dpi);
+        if (next.Count > 12)
+        {
+            var drop = next.Keys.First(k => k != topology);
+            next.Remove(drop);
+        }
+        return this with { MonitorLayouts = next };
+    }
+
+    public bool Equals(Position? other) =>
+        other is not null && X == other.X && Y == other.Y && Width == other.Width && Height == other.Height &&
+        Dpi.Equals(other.Dpi) && Placed == other.Placed && Top == other.Top && Locked == other.Locked &&
+        PassThrough == other.PassThrough && Hidden == other.Hidden && Opacity.Equals(other.Opacity) &&
+        Zoom.Equals(other.Zoom) && SameLayouts(MonitorLayouts, other.MonitorLayouts);
+
+    public override int GetHashCode() => HashCode.Combine(X, Y, Width, Height, Dpi, Placed, Top, Locked);
+
+    static bool SameLayouts(Dictionary<string, SavedRect>? a, Dictionary<string, SavedRect>? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null || a.Count != b.Count)
+            return false;
+        foreach (var (k, v) in a)
+            if (!b.TryGetValue(k, out var other) || v != other)
+                return false;
+        return true;
+    }
 }
 
 public sealed record Widget
@@ -175,9 +234,23 @@ public sealed record Widget
             {
                 Width: >= 100 and <= 16384, Height: >= 60 and <= 16384, Dpi: >= 48 and <= 960,
                 Opacity: >= 0.3 and <= 1, Zoom: >= 0.25 and <= 4, X: >= -200000 and <= 200000, Y: >= -200000 and <= 200000
-            })
+            }
+            || (Layout.MonitorLayouts != null && (Layout.MonitorLayouts.Count > 12 ||
+                Layout.MonitorLayouts.Any(pair => pair.Key is not { Length: > 0 and <= 64 } || pair.Value?.Valid() != true))))
             throw new InvalidDataException("위젯 설정을 확인하세요. 이름, 갱신 주기, 알림 조건이 올바른지 확인해 주세요.");
     }
+}
+
+public enum ErrorKind
+{
+    None,
+    Network,
+    AuthRequired,
+    TargetMissing,
+    TargetAmbiguous,
+    SchemaChanged,
+    BrowserFailed,
+    Storage
 }
 
 public sealed record Observation
@@ -185,6 +258,7 @@ public sealed record Observation
     public Snapshot? Last { get; init; }
     public DateTimeOffset? Attempted { get; init; }
     public string Error { get; init; } = "";
+    public ErrorKind FailureKind { get; init; } = ErrorKind.None;
     public int NetworkFailures { get; init; }
     public DateTimeOffset? MissedFrom { get; init; }
     public DateTimeOffset? MissedUntil { get; init; }
