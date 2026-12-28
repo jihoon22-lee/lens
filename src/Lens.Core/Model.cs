@@ -105,7 +105,18 @@ public sealed record ImportClip(int Version, string Url, Anchor Anchor, Reading 
         Anchor.Kind == Reading.Kind && Image is { Length: > 24 and <= 6 * 1024 * 1024 } && Image[0] == 137 &&
         Image.AsSpan(1, 3).SequenceEqual("PNG"u8);
 }
-public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint, byte[] Preview, DateTimeOffset Time);
+public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint, byte[] Preview, DateTimeOffset Time)
+{
+    public string ImageHash { get; init; } = "";
+    [JsonIgnore]
+    public bool HasImage => Image.Length > 0 || ImageHash.Length > 0;
+    public string EffectiveHash() => !string.IsNullOrEmpty(ImageHash)
+        ? ImageHash
+        : Image.Length > 0 ? ComputeHash(Image) : "";
+    public Snapshot WithoutImage() => Image.Length == 0 ? this : this with { Image = [], ImageHash = EffectiveHash() };
+    public static string ComputeHash(byte[] bytes) =>
+        bytes.Length == 0 ? "" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+}
 
 public enum AlertType
 {

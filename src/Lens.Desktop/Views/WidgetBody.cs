@@ -24,13 +24,14 @@ internal static class WidgetBody
         return brush;
     }
 
-    public static FrameworkElement Build(Widget w, Observation obs, bool miniature = false)
+    public static FrameworkElement Build(Widget w, Observation obs, bool miniature = false, byte[]? fullImage = null)
     {
         if (obs.Last is not { } sample)
             return Txt("아직 확인된 내용이 없습니다.", 13, "Muted").Marg(12);
         if (!w.Compact || sample.Reading.Kind == "area")
         {
-            var visual = Png(miniature ? sample.Preview : sample.Image);
+            var source = miniature ? sample.Preview : (fullImage ?? (sample.Image.Length > 0 ? sample.Image : sample.Preview));
+            var visual = Png(source);
             var canvas = new Grid { ClipToBounds = true };
             canvas.Children.Add(visual);
             var scale = miniature ? 1 : w.Layout.Zoom;

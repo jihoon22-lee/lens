@@ -9,6 +9,7 @@ import {
   locate,
   regionRect,
   inspect,
+  hasPasswordField,
 } from './anchor'
 
 type Close = (r: Result | { error: string }) => void
@@ -311,7 +312,8 @@ export function begin(done?: Close) {
   return true
 }
 
-function resolve(a: Anchor, focus = false, detailed = false): Result {
+function resolve(a: Anchor, focus = false, detailed = false, checkAuth = false): Result {
+  if (checkAuth && hasPasswordField()) return { error: 'auth' }
   const status = { error: 'missing' }
   const el = locate(a, detailed ? status : undefined)
   if (!el) return status

@@ -194,6 +194,7 @@ internal sealed class WidgetWindow : Window
         {
             if (IsVisible)
                 Hide();
+            Space.ReleaseWidgetImage(id);
             return;
         }
         if (!IsVisible)
@@ -246,7 +247,10 @@ internal sealed class WidgetWindow : Window
         var state = Space.Last(id);
         if (force || previous != state.Last || BodyChanged(config, w))
         {
-            body.Child = WidgetBody.Build(w, state);
+            var needsFull = !w.Compact || w.Target.Kind == "area";
+            if (!needsFull)
+                Space.ReleaseWidgetImage(id);
+            body.Child = WidgetBody.Build(w, state, fullImage: needsFull ? Space.WidgetImage(id) : null);
             previous = state.Last;
             config = w;
         }

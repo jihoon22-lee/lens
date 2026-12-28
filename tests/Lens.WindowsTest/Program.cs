@@ -138,7 +138,9 @@ internal static class Program
             throw new Exception("compact unchanged refresh failed");
         if (compactSecond.Sample.Reading.Text == compactFirst.Sample!.Reading.Text && pool.Captures != capturesBefore)
             throw new Exception("compact unchanged refresh should reuse previous capture");
-        Console.WriteLine("Compact unchanged capture reuse OK");
+        if (string.IsNullOrEmpty(compactFirst.Sample.ImageHash) || pool.RefreshDurationsMs().Length == 0)
+            throw new Exception("image hash or refresh duration telemetry missing");
+        Console.WriteLine($"Compact unchanged capture reuse OK (cdpCalls={pool.CdpCalls})");
         var chart = widget with
         {
             Id = Guid.NewGuid(),

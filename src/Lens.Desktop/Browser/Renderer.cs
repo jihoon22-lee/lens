@@ -10,12 +10,14 @@ internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Amb
 internal sealed class Renderer : IDisposable
 {
     const int MaxPooledSurfaces = 2;
+    const int MaxDurationSamples = 50;
     static readonly TimeSpan IdleSurfaceTtl = TimeSpan.FromSeconds(20);
     readonly string folder;
     readonly DiagnosticLog? diagnostics;
     readonly SemaphoreSlim capacity = new(2, 2);
     readonly HashSet<RenderSurface> running = [];
     readonly Stack<(RenderSurface Surface, DateTimeOffset LastUsed)> idle = new();
+    readonly Queue<int> durationsMs = new();
     readonly DispatcherTimer? idleSweep;
     CoreWebView2Environment? active;
     Task<CoreWebView2Environment>? creating;
@@ -146,6 +148,14 @@ internal sealed class Renderer : IDisposable
     public int SurfaceCreations { get; private set; }
     public int Navigations { get; private set; }
     public int Captures { get; private set; }
+    public int CdpCalls { get; private set; }
+    public int[] RefreshDurationsMs() => durationsMs.ToArray();
+    void RecordDuration(long elapsedMs)
+    {
+        durationsMs.Enqueue((int)Math.Clamp(elapsedMs, 0, 600_000));
+        while (durationsMs.Count > MaxDurationSamples)
+            durationsMs.Dequeue();
+    }
 
     static bool SameLogicalContent(Reading a, Reading b) =>
         a.Kind == b.Kind && a.Text == b.Text && a.Headers.SequenceEqual(b.Headers) &&
@@ -174,6 +184,8 @@ internal sealed class Renderer : IDisposable
         bool acquired = false;
         bool reusable = false;
         RenderSurface? surface = null;
+        PageTools? tools = null;
+        var totalClock = Stopwatch.StartNew();
         try
         {
             await capacity.WaitAsync(cancellation);
@@ -190,8 +202,8 @@ internal sealed class Renderer : IDisposable
             }
             Navigations++;
             await surface.Navigate(first.Url, first.Target.Viewport[0], first.Target.Viewport[1], cancellation);
-            var tools = new PageTools(surface.Page);
-            await tools.Attach();
+            tools = new PageTools(surface.Page);
+            await tools.Attach(surface.ScriptPreloaded);
             var timer = Stopwatch.StartNew();
             int attempt = 0;
             while (!disposed && waiting.Count > 0 && timer.Elapsed < TimeSpan.FromSeconds(12))
@@ -204,8 +216,6 @@ internal sealed class Renderer : IDisposable
                         throw new AuthRequiredException("로그인이 필요합니다. 원본에서 로그인한 뒤 다시 확인하세요.");
                     throw new LensException("페이지 주소가 바뀌었습니다. 원본을 확인하세요.");
                 }
-                if ((await tools.Eval("Array.from(document.querySelectorAll('input[type=password]')).some(x=>x.getClientRects().length>0)")).GetBoolean())
-                    throw new AuthRequiredException("로그인이 필요합니다. 원본에서 확인하세요.");
                 foreach (var group in groups)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -219,6 +229,8 @@ internal sealed class Renderer : IDisposable
                     {
                         if (pick.Ready)
                             return true;
+                        if (pick.Error == "auth")
+                            throw new AuthRequiredException("로그인이 필요합니다. 원본에서 확인하세요.");
                         foreach (var item in activeGroup)
                         {
                             if (pick.Error == "ambiguous")
@@ -229,7 +241,9 @@ internal sealed class Renderer : IDisposable
                         }
                         return false;
                     }
-                    var a = await tools.Locate(target);
+                    var a = await tools.Locate(target, checkAuth: true);
+                    if (tools.FallbackInjected)
+                        surface.DisablePreload();
                     if (!Ready(a))
                         continue;
                     var eligible = activeGroup.Where(w => Comparison.Compatible(w, a.Reading!)).ToArray();
@@ -240,7 +254,7 @@ internal sealed class Renderer : IDisposable
                     if (eligible.Length == 0)
                         continue;
                     await Task.Delay(120, cancellation);
-                    var b = await tools.Locate(target);
+                    var b = await tools.Locate(target, checkAuth: true);
                     if (!eligible.Any(Needed) || !Ready(b) || !a.Reading!.SameContent(b.Reading!))
                         continue;
                     // For unchanged compact value/list widgets that already have a captured image,
@@ -250,7 +264,7 @@ internal sealed class Renderer : IDisposable
                         var reusablePairs = eligible
                             .Select(w => (Widget: w, Prev: previousSnapshot(w.Id)))
                             .ToArray();
-                        if (reusablePairs.All(p => p.Prev is { Image.Length: > 0 } prev && SameLogicalContent(prev.Reading, b.Reading!)))
+                        if (reusablePairs.All(p => p.Prev is { HasImage: true } prev && SameLogicalContent(prev.Reading, b.Reading!)))
                         {
                             if (surface.Failed)
                                 throw new LensException("브라우저가 중단됐습니다. 다시 갱신하세요.");
@@ -262,7 +276,7 @@ internal sealed class Renderer : IDisposable
                     }
                     var image = await surface.Capture(b.Reading!.Clip);
                     Captures++;
-                    var c = await tools.Locate(target);
+                    var c = await tools.Locate(target, checkAuth: true);
                     if (!Ready(c) || !Wire.SamePage(first.Url, surface.Page.Source) || !b.Reading.SameContent(c.Reading!))
                         continue;
                     var sample = await Task.Run(() => Images.Make(b.Reading, image), cancellation);
@@ -301,6 +315,11 @@ internal sealed class Renderer : IDisposable
         }
         finally
         {
+            if (tools != null)
+            {
+                CdpCalls += tools.CdpCalls;
+                RecordDuration(totalClock.ElapsedMilliseconds);
+            }
             try
             {
                 if (surface != null && running.Remove(surface))

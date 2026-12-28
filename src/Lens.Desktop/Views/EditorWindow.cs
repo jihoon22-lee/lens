@@ -335,10 +335,11 @@ internal sealed class EditorWindow : Window
         if (preview == null)
             return;
         var w = Draft();
+        var fullImage = previewMiniature ? null : (snapshot?.Image ?? space.WidgetImage(original.Id));
         preview.Child = WidgetBody.Build(w with
         {
             Limit = Math.Clamp(w.Limit, 1, 100)
-        }, state, previewMiniature);
+        }, state, previewMiniature, fullImage);
     }
     void Save()
     {

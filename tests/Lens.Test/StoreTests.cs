@@ -205,5 +205,118 @@ internal static class StoreTests
             }
             finally { folder.Delete(true); }
         });
+        suite.Run("sample_blobs deduplicates unchanged images, lazy loads on demand and survives reopen", () =>
+        {
+            var folder = Directory.CreateTempSubdirectory("lens-blobs-");
+            try
+            {
+                var path = Path.Combine(folder.FullName, "board.sqlite");
+                var imgA = Enumerable.Range(0, 4096).Select(i => (byte)(i % 251)).ToArray();
+                var imgB = Enumerable.Range(0, 4096).Select(i => (byte)((i + 17) % 251)).ToArray();
+                var snapA = First with { Image = imgA, ImageHash = Snapshot.ComputeHash(imgA) };
+                var snapB = First with { Image = imgB, ImageHash = Snapshot.ComputeHash(imgB) };
+                using (var store = new Store(path, new TestProtection()))
+                {
+                    store.Save(w, Start with { Last = snapA });
+                    Equal(1, store.BlobsWritten);
+                    Equal(0, store.BlobsReused);
+                    for (int i = 0; i < 10; i++)
+                        store.Save(w, Start with { Last = snapA });
+                    for (int i = 0; i < 9; i++)
+                    {
+                        var obsStripped = Start with { Last = snapA.WithoutImage() };
+                        store.SaveReadings(new Dictionary<Guid, Assessment> { [w.Id] = new(obsStripped, null, false) }, _ => true)
+                            .GetAwaiter().GetResult();
+                    }
+                    Equal(1, store.BlobsWritten);
+                    Equal(19, store.BlobsReused);
+                    var light = store.Last(w.Id, includeImage: false);
+                    Check(light.Last!.Image.Length == 0 && light.Last.ImageHash == snapA.ImageHash);
+                    Check(store.LoadImage(w.Id)!.SequenceEqual(imgA));
+                    Check(store.Last(w.Id).Last!.Image.SequenceEqual(imgA));
+                    store.Save(w, Start with { Last = snapB });
+                    Equal(2, store.BlobsWritten);
+                    Check(store.LoadImage(w.Id)!.SequenceEqual(imgB));
+                    Check(store.DatabaseBytes() > 0);
+                }
+                using (var reopened = new Store(path, new TestProtection()))
+                {
+                    Check(reopened.Last(w.Id).Last!.Image.SequenceEqual(imgB));
+                    reopened.Save(w, Start with { Last = snapB });
+                    Equal(0, reopened.BlobsWritten);
+                    Equal(1, reopened.BlobsReused);
+                    reopened.Delete(w.Id);
+                    Check(reopened.LoadImage(w.Id) == null);
+                }
+            }
+            finally { folder.Delete(true); }
+        });
+        suite.Run("SaveBatch commits widgets and options atomically and rolls back on error", () =>
+        {
+            var protection = new TestProtection();
+            using var store = new Store(":memory:", protection);
+            var batch = Enumerable.Range(0, 8).Select(i => w with { Id = Guid.NewGuid(), Name = "W" + i }).ToArray();
+            store.SaveBatch(batch, new Options { Theme = "dark" });
+            Equal(8, store.Widgets().Count());
+            Equal("dark", store.Settings().Theme);
+            Throws<InvalidDataException>(() => store.SaveBatch([batch[0] with { Name = "changed" }, batch[1] with { Interval = 0 }], new Options { Theme = "light" }));
+            Equal("W0", store.Widgets().First(x => x.Id == batch[0].Id).Name);
+            Equal("dark", store.Settings().Theme);
+            protection.RemainingWrites = 2;
+            Throws<System.Security.Cryptography.CryptographicException>(() =>
+                store.SaveBatch([batch[0] with { Name = "a" }, batch[1] with { Name = "b" }, batch[2] with { Name = "c" }]));
+            Equal("W0", store.Widgets().First(x => x.Id == batch[0].Id).Name);
+        });
+        suite.Run("v0.2.0 inline image migrates lazily to sample_blobs without data loss", () =>
+        {
+            var folder = Directory.CreateTempSubdirectory("lens-v020-inline-");
+            try
+            {
+                var path = Path.Combine(folder.FullName, "board.sqlite");
+                var id = Guid.NewGuid();
+                var idHex = id.ToString("N");
+                var inlineImg = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4 };
+                using (var sql = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    sql.Open();
+                    using var cmd = sql.CreateCommand();
+                    cmd.CommandText = """
+                        PRAGMA user_version=1;
+                        CREATE TABLE widgets (id TEXT PRIMARY KEY, config BLOB NOT NULL);
+                        CREATE TABLE samples (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, data BLOB NOT NULL);
+                        CREATE TABLE history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
+                        CREATE INDEX widget_history ON history(id,seq DESC);
+                        CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
+                        """;
+                    cmd.ExecuteNonQuery();
+                    var widgetJson = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(w with { Id = id }, Wire.Json);
+                    var obsJson = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                        Start with { Last = First with { Image = inlineImg, ImageHash = "" } }, Wire.Json);
+                    using (var insW = sql.CreateCommand())
+                    {
+                        insW.CommandText = "INSERT INTO widgets VALUES($id,$data)";
+                        insW.Parameters.AddWithValue("$id", idHex);
+                        insW.Parameters.AddWithValue("$data", widgetJson);
+                        insW.ExecuteNonQuery();
+                    }
+                    using (var insS = sql.CreateCommand())
+                    {
+                        insS.CommandText = "INSERT INTO samples VALUES($id,$data)";
+                        insS.Parameters.AddWithValue("$id", idHex);
+                        insS.Parameters.AddWithValue("$data", obsJson);
+                        insS.ExecuteNonQuery();
+                    }
+                }
+                using var store = new Store(path, new TestProtection());
+                var light = store.Last(id, includeImage: false);
+                Check(light.Last!.Image.Length == 0 && light.Last.ImageHash == Snapshot.ComputeHash(inlineImg));
+                Check(store.LoadImage(id)!.SequenceEqual(inlineImg));
+                // Saving stripped observation (e.g. Mute before refresh) must preserve and promote legacy inline blob.
+                store.Save(w with { Id = id }, light with { MutedUntil = Now.AddHours(1) });
+                Equal(1, store.BlobsWritten);
+                Check(store.LoadImage(id)!.SequenceEqual(inlineImg));
+            }
+            finally { folder.Delete(true); }
+        });
     }
 }
