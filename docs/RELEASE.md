@@ -1,8 +1,8 @@
-# lens v0.3.0 릴리스 노트
+# lens v0.3.1 릴리스 노트
 
 ## 성능, 안정성, 데이터 분석과 경량 피드를 한 단계 끌어올렸습니다
 
-v0.3.0은 로컬 우선·읽기 전용·표적 확정 원칙을 유지하면서 저장소 I/O·메모리·CDP 파이프라인 효율, 노트북 전원·복구 안정성, 90일 시계열 분석·복합 알림, Open Shadow DOM·초경량 JSON/RSS 피드·그룹 보드 도크 및 품질 검증 게이트를 전면 강화한 릴리스입니다. v0.1.0 및 v0.2.0의 데이터베이스와 백업을 무손실로 이어받습니다.
+v0.3.1은 v0.3 시리즈의 첫 공개 배포판으로, 로컬 우선·읽기 전용·표적 확정 원칙을 유지하면서 저장소 I/O·메모리·CDP 파이프라인 효율, 노트북 전원·복구 안정성, 90일 시계열 분석·복합 알림, Open Shadow DOM·초경량 JSON/RSS 피드·그룹 보드 도크, 자동 Windows 릴리스 파이프라인 및 품질 검증 게이트를 전면 강화했습니다. v0.1.0 및 v0.2.0의 데이터베이스와 백업을 무손실로 이어받습니다.
 
 ### 성능 최적화
 - **SQLite v2 이미지 블롭 분리 및 해시 중복 제거(`sample_blobs`)**: 원본 PNG를 JSON/Base64 인플레이션 없이 raw DPAPI 봉인 테이블로 분리하고, SHA-256 해시가 같으면 무변화 갱신 시 이미지 암호화와 블롭 디스크 쓰기를 완전히 생략합니다. 기존 v0.1.0·v0.2.0 인라인 DB는 투명 읽기 및 지연 승격으로 무손실 호환됩니다.
@@ -27,10 +27,10 @@ v0.3.0은 로컬 우선·읽기 전용·표적 확정 원칙을 유지하면서 
 
 ## 설치와 업데이트
 
-Windows 11 x64와 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. 설치 파일은 코드 서명이 없으므로 [SHA256SUMS](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/SHA256SUMS)를 대조하세요.
+Windows 11 x64와 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. 설치 파일은 코드 서명이 없으므로 [SHA256SUMS](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/SHA256SUMS)를 대조하세요.
 
-- [Windows x64 설치 파일](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-win-x64-setup.exe)
-- [Chrome · Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-chrome.zip)
+- [Windows x64 설치 파일](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-win-x64-setup.exe)
+- [Chrome · Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-chrome.zip)
 
 ## 검증 범위
 
@@ -38,4 +38,4 @@ PR #173~#177 전 단계에서 Browser Playwright 27건(엄격 TS·Open Shadow DO
 
 실제 물리 Windows 11 노트북에서의 AC↔배터리 전환, 실제 Web Components 사이트와 공개/사내 피드 장시간 운용, 30/50 위젯 실기기 소크 예산 측정과 `test-release.ps1` 공개 다운로드 검증은 태그 게시 전후 확인 대상입니다.
 
-[설치와 제거](https://github.com/jihoon22-lee/lens/blob/v0.3.0/docs/INSTALL.md) · [사용 설명서](https://github.com/jihoon22-lee/lens/blob/v0.3.0/docs/GUIDE.md) · [개인정보 안내](https://jihoon22-lee.github.io/lens/privacy.html)
+[설치와 제거](https://github.com/jihoon22-lee/lens/blob/v0.3.1/docs/INSTALL.md) · [사용 설명서](https://github.com/jihoon22-lee/lens/blob/v0.3.1/docs/GUIDE.md) · [개인정보 안내](https://jihoon22-lee.github.io/lens/privacy.html)
