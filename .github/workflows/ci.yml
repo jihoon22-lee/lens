@@ -51,6 +51,7 @@ jobs:
       - name: Verify public download and clean install on the release tag
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.1.0'
         env:
+          LENS_RUNNER: ${{ runner.environment }}
           CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
         run: .\scripts\test-release.ps1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
