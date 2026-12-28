@@ -1,0 +1,157 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.2.0 or v0.3.0)'
+        required: true
+        type: string
+      target_sha:
+        description: 'Optional commit SHA or ref to build (defaults to tag ref)'
+        required: false
+        type: string
+      mark_latest:
+        description: 'Mark GitHub Release as Latest'
+        required: false
+        default: true
+        type: boolean
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+jobs:
+  build_release:
+    name: Build and publish Windows release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      checksums_sha256: ${{ steps.package.outputs.checksums_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_sha || (github.event_name == 'push' && github.ref) || inputs.tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag and version metadata
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_LATEST: ${{ inputs.mark_latest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:EVENT_NAME -eq 'push') { $env:REF_NAME } else { $env:INPUT_TAG.Trim() }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Invalid release tag format: $tag (expected vX.Y.Z)"
+          }
+          [xml]$props = Get-Content 'Directory.Build.props' -Raw
+          $version = $props.Project.PropertyGroup.Version.Trim()
+          if ("v$version" -ne $tag) {
+            throw "Tag $tag does not match Directory.Build.props version $version"
+          }
+          $commit = (git rev-parse HEAD).Trim()
+          $existingTags = @(git tag --points-at HEAD)
+          if ($existingTags -notcontains $tag) {
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' tag -a -f $tag HEAD -m "lens $tag"
+          }
+          $markLatest = if ($env:EVENT_NAME -eq 'push') { 'true' } elseif ($env:INPUT_LATEST -eq 'false') { 'false' } else { 'true' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+          "mark_latest=$markLatest" >> $env:GITHUB_OUTPUT
+          Write-Output "Preparing release $tag at commit $commit (latest=$markLatest)"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.405
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: python .github/scripts/check_docs.py
+      - run: dotnet restore Lens.slnx --locked-mode
+      - run: dotnet build Lens.slnx --no-restore -c Release
+      - run: dotnet run --project tests/Lens.Test -c Release --no-build
+      - name: Install NSIS if missing
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) { choco install nsis --yes --no-progress }
+          if (!(Test-Path $nsis)) { throw 'Missing NSIS' }
+          "MAKENSIS=$nsis" >> $env:GITHUB_ENV
+      - name: Package Windows release artifacts
+        id: package
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/package.py --release
+          $dir = Join-Path 'artifacts' $env:TAG
+          $sums = Join-Path $dir 'SHA256SUMS'
+          if (!(Test-Path -LiteralPath $sums)) { throw "Missing $sums" }
+          $hash = (Get-FileHash -LiteralPath $sums -Algorithm SHA256).Hash.ToLowerInvariant()
+          "checksums_sha256=$hash" >> $env:GITHUB_OUTPUT
+          Get-Content -LiteralPath $sums
+          Write-Output "SHA256SUMS digest: $hash"
+      - name: Archive built release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lens-${{ steps.meta.outputs.tag }}-win-x64
+          path: artifacts/${{ steps.meta.outputs.tag }}/*
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          MARK_LATEST: ${{ steps.meta.outputs.mark_latest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path 'artifacts' $env:TAG
+          $setup = Join-Path $dir "lens-$($env:TAG)-win-x64-setup.exe"
+          $zip = Join-Path $dir "lens-$($env:TAG)-chrome.zip"
+          $sums = Join-Path $dir 'SHA256SUMS'
+          $exists = $false
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          if ($exists) {
+            gh release upload $env:TAG $setup $zip $sums --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $env:TAG --title "lens $($env:TAG)" --notes-file docs/RELEASE.md --draft=false "--latest=$($env:MARK_LATEST)"
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          } else {
+            gh release create $env:TAG $setup $zip $sums --target $env:COMMIT --title "lens $($env:TAG)" --notes-file docs/RELEASE.md "--latest=$($env:MARK_LATEST)"
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed (built artifacts are archived in this workflow run)" }
+          }
+  verify_release:
+    name: Verify public release download and clean install
+    needs: [build_release]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.build_release.outputs.tag }}
+          persist-credentials: false
+      - name: Run public release clean-install check
+        shell: pwsh
+        env:
+          LENS_RUNNER: ${{ runner.environment }}
+          GITHUB_REF: refs/tags/${{ needs.build_release.outputs.tag }}
+          CHECKSUMS_SHA256: ${{ needs.build_release.outputs.checksums_sha256 }}
+        run: .\scripts\test-release.ps1
