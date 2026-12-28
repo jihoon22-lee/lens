@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      checksums_sha256:
+        description: 'SHA-256 of the local release SHA256SUMS for a manual clean install'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -43,6 +48,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify public download and clean install on the release tag
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.1.0'
+        env:
+          CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+        run: .\scripts\test-release.ps1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.405

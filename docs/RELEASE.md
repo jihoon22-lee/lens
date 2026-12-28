@@ -1,6 +1,4 @@
-# lens v0.1.0 릴리스 노트 초안
-
-공개 전 검토용입니다. 설치 파일과 정식 태그는 실사용 확인을 마친 뒤 제공합니다.
+# lens v0.1.0 릴리스 노트
 
 ## 웹페이지에서 필요한 부분만 바탕화면에
 
@@ -14,10 +12,10 @@ Windows 11에서 자주 확인하는 숫자, 표, 목록, 그래프를 위젯으
 
 ## 설치와 업데이트
 
-Windows 11 x64와 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. 설치 프로그램에는 .NET 런타임이 포함됩니다. 다운로드한 파일의 SHA-256을 같은 릴리스의 `SHA256SUMS`와 비교하세요.
+Windows 11 x64와 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. 설치 프로그램에는 .NET 런타임이 포함됩니다. 설치 파일은 코드 서명이 없습니다. 다운로드한 파일의 SHA-256을 [SHA256SUMS](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/SHA256SUMS)와 비교하세요.
 
-- `lens-v0.1.0-win-x64-setup.exe`를 실행합니다. 이전 빌드가 실행 중이면 트레이 메뉴에서 먼저 종료하세요.
-- Chrome 확장은 선택 사항입니다. `lens-v0.1.0-chrome.zip`을 풀어 개발자 모드로 로드하거나 설치된 앱의 설정에서 확장 폴더를 여세요. 기존 확장을 사용 중이면 새 빌드로 갱신하고 원본 탭도 다시 여세요.
+- [Windows x64 설치 파일](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/lens-v0.1.0-win-x64-setup.exe)을 실행합니다. 이전 빌드가 실행 중이면 트레이 메뉴에서 먼저 종료하세요.
+- Chrome 확장은 선택 사항입니다. [확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.1.0/lens-v0.1.0-chrome.zip)을 풀어 개발자 모드로 로드하거나 설치된 앱의 설정에서 확장 폴더를 여세요. 기존 확장을 사용 중이면 새 빌드로 갱신하고 원본 탭도 다시 여세요.
 
 ## 사용 전 확인
 
@@ -25,4 +23,8 @@ Windows 11 x64와 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. 
 - PC가 꺼져 있거나 절전 중인 동안에는 관측하지 않습니다. 갱신에 입력이나 제출이 필요한 페이지, 복잡하게 병합된 표, 반복되는 항목은 자동 확인이 어려울 수 있습니다.
 - 설정 백업은 같은 PC의 Windows 계정으로 보호합니다. 로그인 정보, 이미지, 변경 기록은 포함하지 않습니다. 앱을 제거해도 사용자 데이터는 남습니다.
 
-[설치와 제거](INSTALL.md) · [사용 설명서](GUIDE.md) · [개인정보 안내](https://jihoon22-lee.github.io/lens/privacy.html)
+## 검증 범위
+
+Windows 11 전용 프로필에서 예제 위젯 10개를 6시간 동안 총 3,500회 갱신했고 실패는 없었습니다. 이 장기 시험은 창을 숨기고 진행했습니다. 실제 계정의 재인증, 물리 모니터 변경, 절전·재부팅 복구, 며칠간의 일상 사용과 신규 사용자의 첫 설정 시간은 확인하지 못했습니다.
+
+[설치와 제거](https://github.com/jihoon22-lee/lens/blob/v0.1.0/docs/INSTALL.md) · [사용 설명서](https://github.com/jihoon22-lee/lens/blob/v0.1.0/docs/GUIDE.md) · [개인정보 안내](https://jihoon22-lee.github.io/lens/privacy.html)

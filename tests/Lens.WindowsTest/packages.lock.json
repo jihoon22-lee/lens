@@ -60,7 +60,7 @@
       "Lens": {
         "type": "Project",
         "dependencies": {
-          "Lens.Core": "[0.1.0-dev, )",
+          "Lens.Core": "[0.1.0, )",
           "Microsoft.Web.WebView2": "[1.0.4402.50, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.16, )"
         }

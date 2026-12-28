@@ -129,7 +129,7 @@ def main():
                 "-p:SourceRevisionId=" + commit,
                 "-p:DebugType=None",
                 "-p:LensQA=" + str(args.qa).lower(),
-                *(["-p:Version=0.1.0"] if args.release else []),
+                "-p:Version=0.1.0" if args.release else "-p:Version=0.1.0-dev",
             )
         for path in (root / "host").glob("Lens.Native.*"):
             shutil.copy2(path, payload)
