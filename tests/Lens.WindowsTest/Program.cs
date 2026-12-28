@@ -127,9 +127,18 @@ internal static class Program
             throw new Exception("batch failed");
         var pages = Enumerable.Range(1, 3).Select(j => pool.RefreshPage([widget with { Url = url + "?demo=" + j }]));
         var parallel = await Task.WhenAll(pages);
-        if (pool.PeakSurfaces != 2 || parallel.SelectMany(rows => rows).Any(row => row.Sample == null))
-            throw new Exception("concurrency failed");
-        Console.WriteLine("parallel queue peak " + pool.PeakSurfaces);
+        if (pool.PeakSurfaces != 2 || pool.SurfaceCreations > 2 || parallel.SelectMany(rows => rows).Any(row => row.Sample == null))
+            throw new Exception($"concurrency or surface pooling failed (peak={pool.PeakSurfaces}, created={pool.SurfaceCreations})");
+        Console.WriteLine($"parallel queue peak {pool.PeakSurfaces}, created {pool.SurfaceCreations}");
+        var compact = widget with { Id = Guid.NewGuid(), Compact = true };
+        var compactFirst = (await pool.RefreshPage([compact])).Single();
+        var capturesBefore = pool.Captures;
+        var compactSecond = (await pool.RefreshPage([compact], previousSnapshot: id => id == compact.Id ? compactFirst.Sample : null)).Single();
+        if (compactSecond.Sample == null)
+            throw new Exception("compact unchanged refresh failed");
+        if (compactSecond.Sample.Reading.Text == compactFirst.Sample!.Reading.Text && pool.Captures != capturesBefore)
+            throw new Exception("compact unchanged refresh should reuse previous capture");
+        Console.WriteLine("Compact unchanged capture reuse OK");
         var chart = widget with
         {
             Id = Guid.NewGuid(),

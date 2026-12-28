@@ -212,7 +212,7 @@ internal sealed class WidgetWindow : Window
         Title = w.Name + " · lens";
         grip.IsEnabled = !layout.Locked;
         var state = Space.Last(id);
-        if (force || previous != state.Last || config != w)
+        if (force || previous != state.Last || BodyChanged(config, w))
         {
             body.Child = WidgetBody.Build(w, state);
             previous = state.Last;
@@ -227,6 +227,11 @@ internal sealed class WidgetWindow : Window
         ToolTip = Space.Summary(w);
         last = layout;
     }
+    static bool BodyChanged(Widget? a, Widget b) =>
+        a == null || a.Name != b.Name || a.Compact != b.Compact || a.Limit != b.Limit ||
+        !a.Layout.Zoom.Equals(b.Layout.Zoom) || a.Rule != b.Rule ||
+        !a.Columns.SequenceEqual(b.Columns) || !a.RowKeys.SequenceEqual(b.RowKeys) ||
+        a.Target.Kind != b.Target.Kind || !a.Target.Headers.SequenceEqual(b.Target.Headers);
     void Change(Func<Position, Position> action)
     {
         if (Space.Find(id) is { } w)

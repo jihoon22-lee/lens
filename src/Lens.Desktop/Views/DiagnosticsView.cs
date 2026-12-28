@@ -32,6 +32,7 @@ internal static class DiagnosticsView
         Item("일시정지", widgets.Count(space.Paused));
         Item("네트워크 재시도 대기", widgets.Count(w => space.Last(w.Id).NetworkFailures > 0 && space.Next(w).HasValue));
         Item("동시 갱신 창 최댓값", renderer.PeakSurfaces);
+        Item("생성한 갱신 창 수 (풀 재사용)", renderer.SurfaceCreations);
 
         var data = Col(Txt("저장소와 복구", 16, "Ink", true));
         if (storage.UnreadableCount > 0)

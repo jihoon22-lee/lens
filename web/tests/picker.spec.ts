@@ -250,3 +250,24 @@ test('give explicit recovery reasons for a placeholder or duplicate, even if onl
   )
   expect(await lookup()).toEqual({ error: 'ambiguous' })
 })
+
+test('locate stays accurate and responsive across a large table DOM', async ({ page }) => {
+  const rows = Array.from(
+    { length: 250 },
+    (_, i) => `<tr><td>Item-${i}</td><td>${i * 3}</td><td>ok</td><td>zone-${i % 5}</td></tr>`,
+  ).join('')
+  await start(
+    page,
+    `<table><thead><tr><th>Name</th><th>Qty</th><th>State</th><th>Zone</th></tr></thead><tbody>${rows}</tbody></table>`,
+  )
+  await page.getByText('Item-180').click()
+  const { anchor } = await finish(page)
+  expect(anchor.autoEligible).toBe(true)
+  const resolved = await page.evaluate((a) => {
+    const t0 = performance.now()
+    const res = window.LensPick.resolve(a, false, true)
+    return { res, ms: performance.now() - t0 }
+  }, anchor)
+  expect('reading' in resolved.res && resolved.res.reading.text).toBe('Item-180')
+  expect(resolved.ms).toBeLessThan(500)
+})

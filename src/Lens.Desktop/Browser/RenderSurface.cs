@@ -42,6 +42,7 @@ internal sealed class RenderSurface : IDisposable
     public bool Failed { get; private set; }
     public event Action? ProcessLost;
     public CoreWebView2 Page => controller!.CoreWebView2;
+    public bool Ready => controller != null && !Failed;
     public async Task Start(CoreWebView2Environment environment)
     {
         controller = await environment.CreateCoreWebView2ControllerAsync(source.Handle)
@@ -119,6 +120,35 @@ internal sealed class RenderSurface : IDisposable
                 Page.NavigationCompleted -= Complete;
                 Page.NavigationStarting -= CheckOrigin;
             }
+        }
+    }
+
+    public async Task ResetAsync()
+    {
+        if (Failed || controller == null)
+            return;
+        try
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Completed(object? s, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult();
+            void Interrupted() => done.TrySetResult();
+            ProcessLost += Interrupted;
+            Page.NavigationCompleted += Completed;
+            try
+            {
+                Page.Navigate("about:blank");
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally
+            {
+                ProcessLost -= Interrupted;
+                if (!Failed)
+                    Page.NavigationCompleted -= Completed;
+            }
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            Failed = true;
         }
     }
 

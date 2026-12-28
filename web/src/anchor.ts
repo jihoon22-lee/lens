@@ -107,13 +107,34 @@ function label(el: Element) {
     return words(prev)
   return ''
 }
-function tableData(el: Element, expected?: Anchor) {
-  const table = el.closest('table')
-  if (!table) return { rowKey: '', keyColumn: '', column: '', headers: [] as string[] }
+type TableMeta = {
+  heading: HTMLTableRowElement | null
+  headers: string[]
+  ambiguous: boolean
+}
+function tableMeta(table: HTMLTableElement, cache?: WeakMap<HTMLTableElement, TableMeta>): TableMeta {
+  const cached = cache?.get(table)
+  if (cached) return cached
   const heading =
     table.tHead?.rows[table.tHead.rows.length - 1] ||
     (table.rows[0]?.matches(':has(> th:not([scope=row])):not(:has(> td))') ? table.rows[0] : null)
   const headers = heading ? Array.from(heading.cells).slice(0, 30).map(words) : []
+  const meta: TableMeta = {
+    heading,
+    headers,
+    ambiguous:
+      headers.length > 0 &&
+      (new Set(headers).size !== headers.length ||
+        headers.some((x) => !x) ||
+        !!heading?.querySelector('[colspan]:not([colspan="1"])')),
+  }
+  cache?.set(table, meta)
+  return meta
+}
+function tableData(el: Element, expected?: Anchor, cache?: WeakMap<HTMLTableElement, TableMeta>) {
+  const table = el.closest('table')
+  if (!table) return { rowKey: '', keyColumn: '', column: '', headers: [] as string[], ambiguous: false }
+  const { heading, headers, ambiguous } = tableMeta(table, cache)
   const cell = el.closest('td,th') as HTMLTableCellElement | null
   const row = el.closest('tr')
   const key =
@@ -127,11 +148,7 @@ function tableData(el: Element, expected?: Anchor) {
     keyColumn: key ? headers[key.cellIndex] || '' : '',
     column: cell ? headers[cell.cellIndex] || '' : '',
     headers: el.matches('table,thead,tbody,tr') ? headers : [],
-    ambiguous:
-      headers.length > 0 &&
-      (new Set(headers).size !== headers.length ||
-        headers.some((x) => !x) ||
-        !!heading?.querySelector('[colspan]:not([colspan="1"])')),
+    ambiguous,
   }
 }
 function kindOf(el: Element, region: boolean): Kind {
@@ -221,12 +238,16 @@ export function locate(a: Anchor, status?: Lookup): Element | null {
   if (all.length > 15000) return null
   let match: Element | null = null
   const exactKeys = priorities.filter((k) => Object.hasOwn(a.attrs, k))
+  const identified = exactKeys.length > 0 || !!(a.rowKey && a.column)
+  const needClass = !identified && !!a.classes?.length
+  const tables = new WeakMap<HTMLTableElement, TableMeta>()
   for (const el of all) {
     if (exactKeys.some((k) => el.getAttribute(k) !== a.attrs[k])) continue
+    if (needClass && !a.classes!.some((c) => el.classList.contains(c))) continue
     if (a.parentId && a.parentId !== ancestorId(el)) continue
     if (a.scope && a.scope !== componentKey(el)) continue
     if (a.rowKey || a.column || a.headers.length) {
-      const ctx = tableData(el, a)
+      const ctx = tableData(el, a, tables)
       if (
         ctx.ambiguous ||
         (a.keyColumn && a.keyColumn !== ctx.keyColumn) ||
@@ -242,9 +263,6 @@ export function locate(a: Anchor, status?: Lookup): Element | null {
     if (a.title && a.title !== contextTitle(el)) continue
     if (!eligible(el) || kindOf(el, !!a.region || !!a.offset) !== a.kind) continue
 
-    const identified = exactKeys.length || (a.rowKey && a.column)
-    const hasClass = a.classes?.some((c) => el.classList.contains(c))
-    if (!identified && a.classes?.length && !hasClass) continue
     // Decide uniqueness before testing the changing value. A temporary placeholder
     // in one of two cards must never make the other one unique.
     if (match) {
