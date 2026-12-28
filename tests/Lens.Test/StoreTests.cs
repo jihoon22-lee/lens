@@ -131,5 +131,21 @@ internal static class StoreTests
             store.ClearHistory([w.Id]);
             Equal(0, store.History(w.Id).Count);
         });
+        suite.Run("portable backup encrypts with passphrase and rejects wrong password or tampering", () =>
+        {
+            using var store = new Store(":memory:", new TestProtection());
+            store.Save(w with { Style = new WidgetStyle { Card = CardStyle.Glass, ShowHeader = true, Accent = "blue" } }, Start);
+            Throws<InvalidDataException>(() => store.ExportPortable("short"));
+            var bytes = store.ExportPortable("correct-horse-battery");
+            Check(PortableBackup.IsPortable(bytes));
+            Check(!System.Text.Encoding.UTF8.GetString(bytes).Contains(w.Name));
+            var restored = store.PreviewPortableBackup(bytes, "correct-horse-battery");
+            Equal(1, restored.Widgets.Length);
+            Equal("blue", restored.Widgets[0].Style.Accent);
+            Throws<InvalidDataException>(() => store.PreviewPortableBackup(bytes, "wrong-passphrase"));
+            var tampered = (byte[])bytes.Clone();
+            tampered[^1] ^= 0xFF;
+            Throws<InvalidDataException>(() => store.PreviewPortableBackup(tampered, "correct-horse-battery"));
+        });
     }
 }

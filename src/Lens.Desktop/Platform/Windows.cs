@@ -180,6 +180,53 @@ internal static class Windows
         Marshal.StructureToPtr(r, ptr, false);
     }
 
+    public static void SnapResize(nint hwnd, ref Bounds r, IEnumerable<nint> neighbors, bool left, bool right, bool top, bool bottom)
+    {
+        var work = Forms.Screen.FromRectangle(new(r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height))).WorkingArea;
+        var tolerance = (int)Math.Round(GetDpiForWindow(hwnd) * 10.0 / 96);
+        int dl = tolerance + 1, dr = tolerance + 1, dt = tolerance + 1, db = tolerance + 1;
+        static void Pick(ref int best, params int[] candidates)
+        {
+            foreach (int d in candidates)
+                if (Math.Abs(d) < Math.Abs(best))
+                    best = d;
+        }
+        if (left)
+            Pick(ref dl, work.Left - r.Left);
+        if (right)
+            Pick(ref dr, work.Right - r.Right);
+        if (top)
+            Pick(ref dt, work.Top - r.Top);
+        if (bottom)
+            Pick(ref db, work.Bottom - r.Bottom);
+        foreach (var id in neighbors)
+        {
+            var b = Rect(id);
+            if (r.Top < b.Bottom + tolerance && r.Bottom > b.Top - tolerance)
+            {
+                if (left)
+                    Pick(ref dl, b.Left - r.Left, b.Right - r.Left);
+                if (right)
+                    Pick(ref dr, b.Left - r.Right, b.Right - r.Right);
+            }
+            if (r.Left < b.Right + tolerance && r.Right > b.Left - tolerance)
+            {
+                if (top)
+                    Pick(ref dt, b.Top - r.Top, b.Bottom - r.Top);
+                if (bottom)
+                    Pick(ref db, b.Top - r.Bottom, b.Bottom - r.Bottom);
+            }
+        }
+        if (left && Math.Abs(dl) <= tolerance && r.Right - (r.Left + dl) >= 155)
+            r.Left += dl;
+        if (right && Math.Abs(dr) <= tolerance && r.Right + dr - r.Left >= 155)
+            r.Right += dr;
+        if (top && Math.Abs(dt) <= tolerance && r.Bottom - (r.Top + dt) >= 84)
+            r.Top += dt;
+        if (bottom && Math.Abs(db) <= tolerance && r.Bottom + db - r.Top >= 84)
+            r.Bottom += db;
+    }
+
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 #if LENS_QA
     const string AutoName="LensDesktopWidgetsQA";

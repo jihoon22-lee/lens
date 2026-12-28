@@ -183,7 +183,33 @@ internal static class UiTest
             throw new Exception("toast action parse failed");
         if (Lens.Desktop.Platform.Windows.FormatHotkey(0x0003, 0x4C) != "Ctrl + Alt + L")
             throw new Exception("hotkey format failed");
-        Console.WriteLine("Group visibility, pause, rename, mute, toast XML, undo and permanent removal OK");
+        var work = new System.Drawing.Rectangle(0, 0, 1920, 1040);
+        var sidebar = LayoutPresets.ArrangeSidebar([meeting], work, 96);
+        var grid = LayoutPresets.ArrangeGrid([meeting], work, 96);
+        if (!sidebar.ContainsKey(meeting.Id) || !grid.ContainsKey(meeting.Id) || sidebar[meeting.Id].X < 1000)
+            throw new Exception("smart arrangement failed");
+        space.SavePreset("집중");
+        if (!space.Options.Presets.Any(p => p.Name == "집중"))
+            throw new Exception("preset save failed");
+        space.DeletePreset("집중");
+        if (space.Options.Presets.Any(p => p.Name == "집중"))
+            throw new Exception("preset delete failed");
+        var styled = meeting with
+        {
+            Compact = true,
+            Target = new Anchor { Tag = "span", Kind = "value", Attrs = new() { ["id"] = "free" } },
+            Rule = new Alert(AlertType.AtLeast, "10"),
+            Style = new WidgetStyle { Card = CardStyle.Glass, ShowHeader = true, Accent = "teal" }
+        };
+        var valueSample = space.Last(meeting.Id).Last! with
+        {
+            Reading = space.Last(meeting.Id).Last!.Reading with { Kind = "value", Text = "13석" }
+        };
+        var bodyVisual = WidgetBody.Build(styled, new Observation { Last = valueSample, Trend = [8, 9, 11, 13] });
+        var headerVisual = WidgetBody.Build(styled with { Compact = false }, new Observation { Last = valueSample });
+        if (bodyVisual == null || headerVisual == null)
+            throw new Exception("rich widget body failed");
+        Console.WriteLine("Group visibility, pause, rename, mute, toast XML, presets, smart arrange and styled body OK");
     }
 
     internal static async Task Cleanup(string dir)

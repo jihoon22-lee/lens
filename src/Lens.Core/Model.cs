@@ -119,6 +119,79 @@ public enum VisualSensitivity
 public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0,
     VisualSensitivity Sensitivity = VisualSensitivity.Normal);
 public sealed record AlertProgress(Alert Rule, int Hits, DateTimeOffset Since, string[] NewKeys);
+public enum BatteryPolicy
+{
+    Normal,
+    SlowOnBattery,
+    PauseOnBattery
+}
+public enum CardStyle
+{
+    Default,
+    Minimal,
+    Glass
+}
+public sealed record ActiveSchedule
+{
+    public bool Enabled { get; init; }
+    public int DaysMask { get; init; } = 0x7F;
+    public TimeOnly From { get; init; } = new(9, 0);
+    public TimeOnly Until { get; init; } = new(18, 0);
+    public bool Valid() => !Enabled || DaysMask is >= 1 and <= 0x7F;
+    public bool IsActive(DateTime localTime)
+    {
+        if (!Enabled)
+            return true;
+        var bit = 1 << (int)localTime.DayOfWeek;
+        var t = TimeOnly.FromDateTime(localTime);
+        if (From == Until)
+            return (DaysMask & bit) != 0;
+        if (From < Until)
+            return (DaysMask & bit) != 0 && t >= From && t < Until;
+        var prevBit = 1 << (((int)localTime.DayOfWeek + 6) % 7);
+        return ((DaysMask & bit) != 0 && t >= From) || ((DaysMask & prevBit) != 0 && t < Until);
+    }
+    public DateTimeOffset? NextStart(DateTimeOffset afterUtc, TimeZoneInfo? tz = null)
+    {
+        if (!Enabled || DaysMask is <= 0 or > 0x7F)
+            return afterUtc;
+        var zone = tz ?? TimeZoneInfo.Local;
+        var local = TimeZoneInfo.ConvertTime(afterUtc, zone).DateTime;
+        if (IsActive(local))
+            return afterUtc;
+        for (int offset = 0; offset <= 7; offset++)
+        {
+            var day = local.Date.AddDays(offset);
+            var bit = 1 << (int)day.DayOfWeek;
+            if ((DaysMask & bit) == 0)
+                continue;
+            var startLocal = day.Add(From.ToTimeSpan());
+            if (startLocal <= local)
+                continue;
+            if (zone.IsInvalidTime(startLocal))
+                startLocal = startLocal.AddHours(1);
+            return new DateTimeOffset(startLocal, zone.GetUtcOffset(startLocal)).ToUniversalTime();
+        }
+        return null;
+    }
+}
+public sealed record WidgetStyle
+{
+    public CardStyle Card { get; init; } = CardStyle.Default;
+    public bool ShowHeader { get; init; }
+    public string Accent { get; init; } = "";
+    public bool LockAspect { get; init; }
+    public bool Valid() => Enum.IsDefined(Card) && Accent is "" or "teal" or "blue" or "amber" or "rose" or "violet" or "slate";
+}
+public sealed record WidgetPlacement(Guid WidgetId, int X, int Y, int Width, int Height, double Dpi, bool Hidden, bool Top, double Opacity)
+{
+    public bool Valid() => WidgetId != Guid.Empty && X is >= -200000 and <= 200000 && Y is >= -200000 and <= 200000 &&
+        Width is >= 100 and <= 16384 && Height is >= 60 and <= 16384 && Dpi is >= 48 and <= 960 && Opacity is >= 0.3 and <= 1;
+}
+public sealed record LayoutPreset(string Name, WidgetPlacement[] Items)
+{
+    public bool Valid() => !string.IsNullOrWhiteSpace(Name) && Name.Length <= 40 && Items is { Length: <= 200 } && Items.All(i => i?.Valid() == true);
+}
 public sealed record Options
 {
     public string Theme { get; init; } = "system";
@@ -130,6 +203,8 @@ public sealed record Options
     public uint HotkeyModifiers { get; init; } = 0x0003;
     public uint HotkeyKey { get; init; } = 0x4C;
     public string[] RecentUrls { get; init; } = [];
+    public BatteryPolicy Battery { get; init; } = BatteryPolicy.Normal;
+    public LayoutPreset[] Presets { get; init; } = [];
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
         ? now >= QuietFrom && now < QuietUntil : now >= QuietFrom || now < QuietUntil);
 }
@@ -228,6 +303,8 @@ public sealed record Widget
     public int Limit { get; init; } = 8;
     public Alert Rule { get; init; } = new();
     public Position Layout { get; init; } = new();
+    public ActiveSchedule? ActiveHours { get; init; }
+    public WidgetStyle Style { get; init; } = new();
 
     public void Check()
     {
@@ -240,6 +317,8 @@ public sealed record Widget
             (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
             || (Rule.Mode is AlertType.DeltaAtLeast or AlertType.PercentChange && Comparison.Number(Rule.Term) is not > 0)
             || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
+            || (ActiveHours != null && !ActiveHours.Valid())
+            || Style is null || !Style.Valid()
             || Layout is not
             {
                 Width: >= 100 and <= 16384, Height: >= 60 and <= 16384, Dpi: >= 48 and <= 960,

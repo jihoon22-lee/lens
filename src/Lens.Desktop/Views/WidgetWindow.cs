@@ -14,8 +14,10 @@ internal sealed class WidgetWindow : Window
     readonly Shell shell;
     readonly Guid id;
     readonly Grid layers;
+    readonly Border outer;
+    readonly Border accentBar;
     readonly Border body;
-    readonly Thumb grip;
+    readonly List<Thumb> resizeGrips = [];
     readonly Border tools;
     readonly TextBlock note;
     readonly Button pin;
@@ -24,6 +26,7 @@ internal sealed class WidgetWindow : Window
     Snapshot? previous;
     Widget? config;
     bool sizing;
+    double aspectRatio = 1.6;
     public Guid WidgetId => id;
     Workspace Space => shell.Space;
 
@@ -45,6 +48,13 @@ internal sealed class WidgetWindow : Window
         MinHeight = 84;
 
         body = Box(null, "Card", 0, 10, null);
+        accentBar = new Border
+        {
+            Height = 3,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed
+        };
         note = Txt("", 11, "Warning", true);
         var warning = Box(Row(StatusDot("Warning", 6).Marg(right: 6), note), "WarnFill", 0, 7, null).Marg(8, 0, 8, 8);
         warning.Padding = new Thickness(8, 4, 8, 4);
@@ -68,33 +78,53 @@ internal sealed class WidgetWindow : Window
         tools.VerticalAlignment = VerticalAlignment.Top;
         tools.Opacity = 0;
         tools.Visibility = Visibility.Hidden;
-        grip = new Thumb
+
+        Thumb MakeGrip(HorizontalAlignment ha, VerticalAlignment va, Cursor cursor, double wPx, double hPx, bool left, bool right, bool top, bool bottom)
         {
-            Width = 18,
-            Height = 18,
-            Background = Brushes.Transparent,
-            Cursor = Cursors.SizeNWSE,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Opacity = 0.01
-        };
-        grip.DragStarted += (_, _) => sizing = true;
-        grip.DragDelta += (_, e) =>
-        {
-            if (Space.Find(id)?.Layout.Locked != false)
-                return;
-            Width = Math.Clamp(ActualWidth + e.HorizontalChange, MinWidth, Math.Max(MinWidth, SystemParameters.VirtualScreenWidth));
-            Height = Math.Clamp(ActualHeight + e.VerticalChange, MinHeight, Math.Max(MinHeight, SystemParameters.VirtualScreenHeight));
-        };
-        grip.DragCompleted += (_, _) => { sizing = false; Persist(); };
+            var t = new Thumb
+            {
+                HorizontalAlignment = ha,
+                VerticalAlignment = va,
+                Cursor = cursor,
+                Background = Brushes.Transparent,
+                Opacity = 0.01
+            };
+            if (!double.IsNaN(wPx))
+                t.Width = wPx;
+            if (!double.IsNaN(hPx))
+                t.Height = hPx;
+            t.DragStarted += (_, _) =>
+            {
+                sizing = true;
+                aspectRatio = ActualHeight > 1 ? ActualWidth / ActualHeight : 1.6;
+            };
+            t.DragDelta += (_, e) => ResizeBy(e.HorizontalChange, e.VerticalChange, left, right, top, bottom);
+            t.DragCompleted += (_, _) =>
+            {
+                sizing = false;
+                SnapAfterResize(left, right, top, bottom);
+                Persist();
+            };
+            resizeGrips.Add(t);
+            return t;
+        }
+        var edgeL = MakeGrip(HorizontalAlignment.Left, VerticalAlignment.Stretch, Cursors.SizeWE, 6, double.NaN, true, false, false, false);
+        var edgeR = MakeGrip(HorizontalAlignment.Right, VerticalAlignment.Stretch, Cursors.SizeWE, 6, double.NaN, false, true, false, false);
+        var edgeT = MakeGrip(HorizontalAlignment.Stretch, VerticalAlignment.Top, Cursors.SizeNS, double.NaN, 6, false, false, true, false);
+        var edgeB = MakeGrip(HorizontalAlignment.Stretch, VerticalAlignment.Bottom, Cursors.SizeNS, double.NaN, 6, false, false, false, true);
+        var cornerTL = MakeGrip(HorizontalAlignment.Left, VerticalAlignment.Top, Cursors.SizeNWSE, 12, 12, true, false, true, false);
+        var cornerTR = MakeGrip(HorizontalAlignment.Right, VerticalAlignment.Top, Cursors.SizeNESW, 12, 12, false, true, true, false);
+        var cornerBL = MakeGrip(HorizontalAlignment.Left, VerticalAlignment.Bottom, Cursors.SizeNESW, 12, 12, true, false, false, true);
+        var cornerBR = MakeGrip(HorizontalAlignment.Right, VerticalAlignment.Bottom, Cursors.SizeNWSE, 16, 16, false, true, false, true);
+
         var corner = Glyph("\uE784", 12, "Soft").Marg(0, 0, 5, 5);
         corner.IsHitTestVisible = false;
         corner.VerticalAlignment = VerticalAlignment.Bottom;
         corner.HorizontalAlignment = HorizontalAlignment.Right;
         corner.Opacity = 0;
         corner.Visibility = Visibility.Hidden;
-        layers = Layers(body, warning, tools, corner, grip);
-        var outer = Box(layers, "Card", 2, 12);
+        layers = Layers(body, warning, accentBar, edgeL, edgeR, edgeT, edgeB, cornerTL, cornerTR, cornerBL, cornerBR, corner, tools);
+        outer = Box(layers, "Card", 2, 12);
         outer.ClipToBounds = true;
         Content = outer;
         static void Fade(UIElement element, bool show)
@@ -109,7 +139,7 @@ internal sealed class WidgetWindow : Window
         MouseEnter += (_, _) =>
         {
             Fade(tools, true);
-            if (grip.IsEnabled)
+            if (Space.Find(id)?.Layout.Locked == false)
                 Fade(corner, true);
         };
         MouseLeave += (_, _) =>
@@ -120,7 +150,7 @@ internal sealed class WidgetWindow : Window
         MouseRightButtonUp += (_, e) => { OpenMenu(this); e.Handled = true; };
         MouseLeftButtonDown += (_, e) =>
         {
-            if (tools.IsMouseOver || sizing || grip.IsMouseOver)
+            if (tools.IsMouseOver || sizing || resizeGrips.Any(g => g.IsMouseOver))
                 return;
             if (e.ClickCount == 2)
             {
@@ -208,9 +238,11 @@ internal sealed class WidgetWindow : Window
             Win.Level(handle, layout.Top, shell.IsPeeking);
             pin.Content = Glyph(layout.Top ? "\uE77A" : "\uE718", 15, layout.Top ? "Accent" : "Soft");
         }
-        Opacity = layout.Opacity;
+        Opacity = w.Style.Card == CardStyle.Glass ? Math.Min(layout.Opacity, 0.9) : layout.Opacity;
         Title = w.Name + " · lens";
-        grip.IsEnabled = !layout.Locked;
+        foreach (var g in resizeGrips)
+            g.IsEnabled = !layout.Locked;
+        ApplyCardStyle(w.Style);
         var state = Space.Last(id);
         if (force || previous != state.Last || BodyChanged(config, w))
         {
@@ -219,7 +251,9 @@ internal sealed class WidgetWindow : Window
             config = w;
         }
         var active = Space.IsBusy(id);
-        note.Text = active ? "갱신 중…" : Space.Paused(w) ? "일시정지" : state.Error != "" ?
+        note.Text = active ? "갱신 중…" : Space.Paused(w) ? "일시정지" : Space.BatteryPaused ? "배터리 절약 대기" :
+            w.ActiveHours is { Enabled: true } hrs && !hrs.IsActive(DateTime.Now) ? "예약 대기" :
+            state.Error != "" ?
             state.Last == null ? (state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요" : "확인 필요") :
             (state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요 · " : "이전 내용 · ") + Workspace.Time(state.Last.Time) :
             w.DirectOnly ? "직접 갱신 · " + Workspace.Time(state.Last?.Time) : "";
@@ -227,9 +261,77 @@ internal sealed class WidgetWindow : Window
         ToolTip = Space.Summary(w);
         last = layout;
     }
+    void ApplyCardStyle(WidgetStyle style)
+    {
+        outer.Padding = style.Card == CardStyle.Minimal ? new Thickness(0) : new Thickness(2);
+        outer.BorderThickness = style.Card == CardStyle.Minimal ? new Thickness(0.75) : new Thickness(1);
+        outer.CornerRadius = style.Card == CardStyle.Minimal ? new CornerRadius(8) : new CornerRadius(12);
+        if (style.Accent.Length > 0)
+        {
+            accentBar.Background = WidgetBody.AccentBrush(style.Accent);
+            accentBar.Visibility = Visibility.Visible;
+        }
+        else
+            accentBar.Visibility = Visibility.Collapsed;
+    }
+    void ResizeBy(double dx, double dy, bool left, bool right, bool top, bool bottom)
+    {
+        if (Space.Find(id) is not { } w || w.Layout.Locked)
+            return;
+        double maxW = Math.Max(MinWidth, SystemParameters.VirtualScreenWidth);
+        double maxH = Math.Max(MinHeight, SystemParameters.VirtualScreenHeight);
+        double newL = Left, newT = Top, newW = ActualWidth, newH = ActualHeight;
+        if (right)
+            newW = Math.Clamp(ActualWidth + dx, MinWidth, maxW);
+        if (bottom)
+            newH = Math.Clamp(ActualHeight + dy, MinHeight, maxH);
+        if (left)
+        {
+            var clampedW = Math.Clamp(ActualWidth - dx, MinWidth, maxW);
+            newL = Left + (ActualWidth - clampedW);
+            newW = clampedW;
+        }
+        if (top)
+        {
+            var clampedH = Math.Clamp(ActualHeight - dy, MinHeight, maxH);
+            newT = Top + (ActualHeight - clampedH);
+            newH = clampedH;
+        }
+        if (w.Style.LockAspect && (left || right) && (top || bottom) && aspectRatio > 0.1)
+        {
+            var targetH = Math.Clamp(newW / aspectRatio, MinHeight, maxH);
+            if (top)
+                newT = Top + (ActualHeight - targetH);
+            newH = targetH;
+        }
+        Left = newL;
+        Top = newT;
+        Width = newW;
+        Height = newH;
+    }
+    void SnapAfterResize(bool left, bool right, bool top, bool bottom)
+    {
+        if (!initialized || disposing || Space.Find(id)?.Layout.Locked != false)
+            return;
+        var handle = Win.Handle(this);
+        var bounds = Win.Rect(handle);
+        var before = bounds;
+        Win.SnapResize(handle, ref bounds, shell.Neighbors(id), left, right, top, bottom);
+        if (bounds.Left != before.Left || bounds.Top != before.Top || bounds.Right != before.Right || bounds.Bottom != before.Bottom)
+        {
+            var pos = Win.Measure(handle, Space.Find(id)!.Layout) with
+            {
+                X = bounds.Left,
+                Y = bounds.Top,
+                Width = bounds.Width,
+                Height = bounds.Height
+            };
+            Win.Move(handle, pos);
+        }
+    }
     static bool BodyChanged(Widget? a, Widget b) =>
         a == null || a.Name != b.Name || a.Compact != b.Compact || a.Limit != b.Limit ||
-        !a.Layout.Zoom.Equals(b.Layout.Zoom) || a.Rule != b.Rule ||
+        !a.Layout.Zoom.Equals(b.Layout.Zoom) || a.Rule != b.Rule || a.Style != b.Style ||
         !a.Columns.SequenceEqual(b.Columns) || !a.RowKeys.SequenceEqual(b.RowKeys) ||
         a.Target.Kind != b.Target.Kind || !a.Target.Headers.SequenceEqual(b.Target.Headers);
     void Change(Func<Position, Position> action)

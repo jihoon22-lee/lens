@@ -109,8 +109,18 @@ internal sealed class Workspace : IDisposable
     public bool IsBusy(Guid id) => busy.Contains(id);
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
-    bool CanSchedule(Widget w) => !Paused(w) && !w.DirectOnly && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
-    public DateTimeOffset? Next(Widget w) => CanSchedule(w) ? Schedule.Next(w, Last(w.Id)) : null;
+    static bool IsOnBattery()
+    {
+        try
+        {
+            return System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Offline;
+        }
+        catch (Exception) { return false; }
+    }
+    public bool BatteryPaused => Options.Battery == BatteryPolicy.PauseOnBattery && IsOnBattery();
+    int IntervalScale => Options.Battery == BatteryPolicy.SlowOnBattery && IsOnBattery() ? 2 : 1;
+    bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
+    public DateTimeOffset? Next(Widget w) => CanSchedule(w) ? Schedule.Next(w, Last(w.Id), IntervalScale) : null;
     public Task RefreshGroup(string group) => Refresh(widgets.Values.Where(w => w.Group == group && CanSchedule(w)));
     public void ToggleGroup(string group, bool pause)
     {
@@ -174,6 +184,21 @@ internal sealed class Workspace : IDisposable
             Options = next;
             SettingsChanged?.Invoke();
         }
+    }
+    public void SavePreset(string name)
+    {
+        name = name.Trim();
+        if (name.Length is 0 or > 40)
+            throw new InvalidDataException("프리셋 이름은 1~40자로 입력하세요.");
+        var captured = LayoutPresets.Capture(name, Widgets);
+        var updated = Options.Presets.Where(p => !p.Name.Equals(name, StringComparison.Ordinal)).Append(captured).TakeLast(12).ToArray();
+        Configure(Options with { Presets = updated });
+    }
+    public void DeletePreset(string name)
+    {
+        var updated = Options.Presets.Where(p => !p.Name.Equals(name, StringComparison.Ordinal)).ToArray();
+        if (updated.Length != Options.Presets.Length)
+            Configure(Options with { Presets = updated });
     }
     public void RememberUrl(string url)
     {
@@ -528,6 +553,10 @@ internal sealed class Workspace : IDisposable
             return "직접 갱신 전용";
         if (Paused(w))
             return w.Paused ? "일시정지" : "그룹 일시정지";
+        if (BatteryPaused)
+            return "배터리 절약 대기";
+        if (w.ActiveHours is { Enabled: true } hours && !hours.IsActive(DateTime.Now))
+            return "예약 대기";
         if (state.Error.Length > 0)
             return state.FailureKind == ErrorKind.AuthRequired ? "로그인 필요" : "확인 필요";
         if (w.DirectOnly)
