@@ -33,7 +33,7 @@ internal sealed class FeedFetcher : IDisposable
         {
             AllowAutoRedirect = false,
             UseCookies = false,
-            UseDefaultCredentials = false,
+            Credentials = null,
             PreAuthenticate = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
@@ -90,7 +90,7 @@ internal sealed class FeedFetcher : IDisposable
     public async Task<Refresh> RefreshAsync(Widget widget, bool allowPrivate, CancellationToken cancellation = default)
     {
         if (disposed)
-            return new(widget.Id, null, "앱이 종료 중입니다.", kind: ErrorKind.TargetMissing);
+            return new(widget.Id, null, "앱이 종료 중입니다.", FailureKind: ErrorKind.TargetMissing);
         var clock = Stopwatch.StartNew();
         bool acquired = false;
         try
@@ -98,7 +98,7 @@ internal sealed class FeedFetcher : IDisposable
             await capacity.WaitAsync(cancellation);
             acquired = true;
             if (disposed)
-                return new(widget.Id, null, "앱이 종료 중입니다.", kind: ErrorKind.TargetMissing);
+                return new(widget.Id, null, "앱이 종료 중입니다.", FailureKind: ErrorKind.TargetMissing);
             Refreshes++;
             var body = await DownloadAsync(widget.Url, allowPrivate, cancellation);
             var parsed = widget.Source == SourceKind.Json
@@ -107,19 +107,19 @@ internal sealed class FeedFetcher : IDisposable
             if (parsed.Reading == null || !parsed.Reading.Valid())
             {
                 diagnostics?.Record("feed", parsed.Kind.ToString());
-                return new(widget.Id, null, parsed.Error.Length > 0 ? parsed.Error : "피드 응답을 해석하지 못했습니다.", kind: parsed.Kind);
+                return new(widget.Id, null, parsed.Error.Length > 0 ? parsed.Error : "피드 응답을 해석하지 못했습니다.", FailureKind: parsed.Kind);
             }
             if (!Comparison.Compatible(widget, parsed.Reading))
             {
                 diagnostics?.Record("feed", nameof(ErrorKind.SchemaChanged));
-                return new(widget.Id, null, "피드의 구조나 열 구성이 달라졌습니다.", kind: ErrorKind.SchemaChanged);
+                return new(widget.Id, null, "피드의 구조나 열 구성이 달라졌습니다.", FailureKind: ErrorKind.SchemaChanged);
             }
             var snap = new Snapshot(parsed.Reading, [], [], [], DateTimeOffset.UtcNow);
             return new(widget.Id, snap, "");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            return new(widget.Id, null, "", kind: ErrorKind.None);
+            return new(widget.Id, null, "", FailureKind: ErrorKind.None);
         }
         catch (Exception ex)
         {
@@ -133,7 +133,7 @@ internal sealed class FeedFetcher : IDisposable
                 TaskCanceledException or TimeoutException => "피드 응답 시간이 초과됐습니다. 잠시 후 다시 시도합니다.",
                 _ => "피드 서버에 연결하지 못했습니다. 잠시 후 다시 시도합니다."
             };
-            return new(widget.Id, null, msg, transient: transient, kind: kind);
+            return new(widget.Id, null, msg, Transient: transient, FailureKind: kind);
         }
         finally
         {

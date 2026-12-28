@@ -45,12 +45,7 @@ internal sealed class GroupBoardWindow : Window
         countPill.Padding = new Thickness(7, 2, 7, 2);
 
         collapseBtn = Tool("\uE70E", "접기 / 펼치기", ToggleCollapse);
-        pinBtn = Tool("\uE718", "항상 위 전환", () =>
-        {
-            Topmost = !Topmost;
-            Win.Level(Win.Handle(this), Topmost, shell.IsPeeking);
-            pinBtn.Content = Glyph(Topmost ? "\uE77A" : "\uE718", 14, Topmost ? "Accent" : "Soft");
-        });
+        pinBtn = Tool("\uE718", "항상 위 전환", TogglePin);
         var refreshBtn = Tool("\uE72C", "그룹 갱신", () => _ = Space.RefreshGroup(group));
         var undockBtn = Tool("\uE8A7", "개별 위젯으로 분리", () => Space.ToggleGroupDock(group));
 
@@ -132,6 +127,13 @@ internal sealed class GroupBoardWindow : Window
             pos = new Position { Placed = false, Width = 360, Height = 460, Dpi = 96 };
         Win.Move(handle, pos, 0);
         expandedHeight = Math.Max(160, pos.Height);
+    }
+
+    void TogglePin()
+    {
+        Topmost = !Topmost;
+        Win.Level(Win.Handle(this), Topmost, shell.IsPeeking);
+        pinBtn.Content = Glyph(Topmost ? "\uE77A" : "\uE718", 14, Topmost ? "Accent" : "Soft");
     }
 
     void ToggleCollapse()
