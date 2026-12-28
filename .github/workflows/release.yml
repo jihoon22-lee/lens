@@ -152,6 +152,8 @@ jobs:
         shell: pwsh
         env:
           LENS_RUNNER: ${{ runner.environment }}
-          GITHUB_REF: refs/tags/${{ needs.build_release.outputs.tag }}
+          RELEASE_TAG: ${{ needs.build_release.outputs.tag }}
           CHECKSUMS_SHA256: ${{ needs.build_release.outputs.checksums_sha256 }}
-        run: .\scripts\test-release.ps1
+        run: |
+          $env:GITHUB_REF = "refs/tags/$($env:RELEASE_TAG)"
+          .\scripts\test-release.ps1
