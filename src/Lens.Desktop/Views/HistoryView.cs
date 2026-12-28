@@ -134,6 +134,9 @@ internal sealed class HistoryView
             rows.Children.Add(Btn("기록 더 보기", () => { Limit += 20; redraw(); }, "Quiet").Marg(bottom: 8));
 
         var actions = Row(Btn("필터 초기화", () => { Reset(null); redraw(); }, "Quiet"));
+        if (WidgetId is { } selectedId && space.Find(selectedId) is { } selectedWidget &&
+            (selectedWidget.Target.Kind == "value" || selectedWidget.Rule.HasCellTarget))
+            actions.Children.Add(Btn("추이 분석", () => shell.Trend(selectedId), "Quiet", "\uE9D2"));
         if (history.Length > 0)
         {
             actions.Children.Add(Btn("내보내기", () => ExportHistory(owner, space, history), "Quiet", "\uEDE1"));

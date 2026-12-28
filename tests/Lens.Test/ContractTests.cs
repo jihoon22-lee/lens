@@ -97,6 +97,15 @@ internal static class ContractTests
             Throws<InvalidDataException>(() => (w with { ActiveHours = new ActiveSchedule { Enabled = true, DaysMask = 0 } }).Check());
             var preset = new LayoutPreset("업무", [new WidgetPlacement(w.Id, 10, 20, 300, 180, 96, false, true, 0.9)]);
             Check(preset.Valid());
+            // Cell target and composite alert validation
+            var listWidget = w with { Target = new Anchor { Tag = "table", Kind = "list", Headers = ["A", "B"] } };
+            (listWidget with { Rule = new Alert(AlertType.AtMost, "3", TargetRowKey: "R1", TargetColumn: "B", Priority: AlertPriority.Silent) }).Check();
+            Throws<InvalidDataException>(() => (w with { Rule = new Alert(AlertType.AtMost, "3", TargetRowKey: "R1", TargetColumn: "B") }).Check());
+            Throws<InvalidDataException>(() => (listWidget with { Rule = new Alert(AlertType.AtMost, "3", TargetRowKey: "R1") }).Check());
+            Throws<InvalidDataException>(() => (listWidget with { Rule = new Alert(AlertType.NewRow, "", TargetRowKey: "R1", TargetColumn: "B") }).Check());
+            Throws<InvalidDataException>(() => (w with { Rule = new Alert(AlertType.AtLeast, "5", Combinator: AlertCombinator.And, Secondary: null) }).Check());
+            Throws<InvalidDataException>(() => (w with { Rule = new Alert(AlertType.AtLeast, "5", Combinator: AlertCombinator.Or, Secondary: new AlertClause(AlertType.PercentChange, "0")) }).Check());
+            (w with { Rule = new Alert(AlertType.AtLeast, "5", Combinator: AlertCombinator.And, Secondary: new AlertClause(AlertType.PercentChange, "10")) }).Check();
         });
     }
 }

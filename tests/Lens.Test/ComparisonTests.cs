@@ -207,5 +207,51 @@ internal static class ComparisonTests
             var afterMute = Comparison.Observe(w with { Rule = new(AlertType.Change) }, duringMute.Observation, Value("₩1,500") with { Time = Now.AddHours(2) }, new());
             Check(afterMute.Notify && afterMute.Observation.MutedUntil == null);
         });
+        suite.Run("table target cell numeric rules track exact row and column without mis-mapping", () =>
+        {
+            var table = w with
+            {
+                Target = new Anchor { Tag = "table", Kind = "list", Headers = ["방", "잔여", "상태"] },
+                Rule = new Alert(AlertType.AtMost, "2", TargetRowKey: "자작나무", TargetColumn: "잔여")
+            };
+            var r1 = new Reading { Kind = "list", Headers = ["방", "잔여", "상태"], Rows = [["소나무", "1", "가능"], ["자작나무", "5", "가능"]] };
+            var r2 = new Reading { Kind = "list", Headers = ["상태", "잔여", "방"], Rows = [["가능", "2", "자작나무"], ["가능", "1", "소나무"]] };
+            Check(Comparison.Compatible(table, r1));
+            Check(Comparison.Compatible(table, r2));
+            Equal(5m, Comparison.TargetCellNumber(table, r1));
+            Equal(2m, Comparison.TargetCellNumber(table, r2));
+            var o1 = Comparison.Observe(table, new(), First with { Reading = r1 }, new());
+            Equal(5m, o1.MetricValue);
+            Check(!o1.Notify && o1.Observation.Trend.SequenceEqual([5m]));
+            var o2 = Comparison.Observe(table, o1.Observation, First with { Reading = r2 }, new());
+            Equal(2m, o2.MetricValue);
+            Check(o2.Notify && o2.Observation.Trend.SequenceEqual([5m, 2m]));
+            // Missing column header must fail Compatible (SchemaChanged).
+            Check(!Comparison.Compatible(table, r2 with { Headers = ["상태", "기타", "방"] }));
+            // Missing target row must NOT fire an alert or substitute another row.
+            var rMissingRow = new Reading { Kind = "list", Headers = ["방", "잔여", "상태"], Rows = [["소나무", "1", "가능"]] };
+            var o3 = Comparison.Observe(table, o1.Observation, First with { Reading = rMissingRow }, new());
+            Check(!o3.Notify && o3.MetricValue == null);
+        });
+        suite.Run("composite AND and OR rules evaluate both immediate and consecutive triggers", () =>
+        {
+            var andWidget = w with
+            {
+                Rule = new Alert(AlertType.AtLeast, "100", Combinator: AlertCombinator.And, Secondary: new AlertClause(AlertType.PercentChange, "10"))
+            };
+            // 95 -> 101 crosses 100 (+6.3%), fails 10% secondary -> no alert
+            Check(!Comparison.Observe(andWidget, new() { Last = Value("95") }, Value("101"), new()).Notify);
+            // 90 -> 105 crosses 100 AND +16.6% >= 10% -> alert!
+            Check(Comparison.Observe(andWidget, new() { Last = Value("90") }, Value("105"), new()).Notify);
+
+            var orWidget = w with
+            {
+                Rule = new Alert(AlertType.AtMost, "5", Consecutive: 2, Combinator: AlertCombinator.Or, Secondary: new AlertClause(AlertType.Appears, "마감"))
+            };
+            var h1 = Comparison.Observe(orWidget, new() { Last = Value("10") }, Value("마감") with { Time = Now.AddMinutes(1) }, new());
+            Check(!h1.Notify && h1.Observation.Pending?.Hits == 1);
+            var h2 = Comparison.Observe(orWidget, h1.Observation, Value("마감") with { Time = Now.AddMinutes(2) }, new());
+            Check(h2.Notify);
+        });
     }
 }

@@ -131,8 +131,24 @@ public enum VisualSensitivity
 {
     Normal, High, Low
 }
+public enum AlertCombinator
+{
+    None, And, Or
+}
+public enum AlertPriority
+{
+    Normal, Silent
+}
+public sealed record AlertClause(AlertType Mode = AlertType.None, string Term = "");
 public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0,
-    VisualSensitivity Sensitivity = VisualSensitivity.Normal);
+    VisualSensitivity Sensitivity = VisualSensitivity.Normal,
+    string TargetRowKey = "", string TargetColumn = "",
+    AlertCombinator Combinator = AlertCombinator.None, AlertClause? Secondary = null,
+    AlertPriority Priority = AlertPriority.Normal)
+{
+    [JsonIgnore]
+    public bool HasCellTarget => TargetRowKey.Length > 0 && TargetColumn.Length > 0;
+}
 public sealed record AlertProgress(Alert Rule, int Hits, DateTimeOffset Since, string[] NewKeys);
 public enum BatteryPolicy
 {
@@ -321,17 +337,27 @@ public sealed record Widget
     public ActiveSchedule? ActiveHours { get; init; }
     public WidgetStyle Style { get; init; } = new();
 
+    static bool ValidClause(AlertType mode, string term) =>
+        Enum.IsDefined(mode) && term is { Length: <= 128 } &&
+        (mode is not (AlertType.AtLeast or AlertType.AtMost) || Comparison.Number(term) is not null) &&
+        (mode is not (AlertType.DeltaAtLeast or AlertType.PercentChange) || Comparison.Number(term) is > 0) &&
+        (mode is not (AlertType.Appears or AlertType.Disappears) || !string.IsNullOrWhiteSpace(term));
+
     public void Check()
     {
         if (!Wire.IsWeb(Url) || Target?.Valid() != true || string.IsNullOrWhiteSpace(Name)
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
-            Columns.Any(x => x < 0 || x >= 30) || Rule is null || !Enum.IsDefined(Rule.Mode) || !Enum.IsDefined(Rule.Sensitivity) ||
-            Rule.Term is not { Length: <= 128 } || Rule.Consecutive is < 1 or > 10 || Rule.CooldownMinutes is < 0 or > 1440 ||
-            (Rule.Mode is AlertType.AtLeast or AlertType.AtMost && Comparison.Number(Rule.Term) is null)
-            || (Rule.Mode is AlertType.DeltaAtLeast or AlertType.PercentChange && Comparison.Number(Rule.Term) is not > 0)
-            || (Rule.Mode is AlertType.Appears or AlertType.Disappears && string.IsNullOrWhiteSpace(Rule.Term))
+            Columns.Any(x => x < 0 || x >= 30) || Rule is null || !ValidClause(Rule.Mode, Rule.Term) ||
+            !Enum.IsDefined(Rule.Sensitivity) || !Enum.IsDefined(Rule.Combinator) || !Enum.IsDefined(Rule.Priority) ||
+            Rule.Consecutive is < 1 or > 10 || Rule.CooldownMinutes is < 0 or > 1440 ||
+            Rule.TargetRowKey is not { Length: <= 250 } || Rule.TargetColumn is not { Length: <= 250 } ||
+            (Rule.TargetRowKey.Length > 0) != (Rule.TargetColumn.Length > 0) ||
+            (Rule.HasCellTarget && (Target.Kind != "list" || Rule.Mode is AlertType.NewRow or AlertType.RowRemoved)) ||
+            (Rule.Combinator != AlertCombinator.None && (Rule.Mode == AlertType.None || Rule.Secondary is null ||
+                Rule.Secondary.Mode == AlertType.None || !ValidClause(Rule.Secondary.Mode, Rule.Secondary.Term) ||
+                (Rule.HasCellTarget && Rule.Secondary.Mode is AlertType.NewRow or AlertType.RowRemoved)))
             || (ActiveHours != null && !ActiveHours.Valid())
             || Style is null || !Style.Valid()
             || Layout is not
@@ -378,4 +404,4 @@ public sealed record History(Guid WidgetId, DateTimeOffset Time, string Before, 
     public string Summary { get; init; } = "";
     public DateTimeOffset? AlertedAt { get; init; }
 }
-public sealed record Assessment(Observation Observation, History? Change, bool Notify, DateTimeOffset? ConfirmSince = null);
+public sealed record Assessment(Observation Observation, History? Change, bool Notify, DateTimeOffset? ConfirmSince = null, decimal? MetricValue = null);

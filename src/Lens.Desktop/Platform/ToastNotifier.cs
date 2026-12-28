@@ -197,8 +197,9 @@ internal sealed class ToastNotifier : IDisposable
             : summary[..Math.Min(180, summary.Length)];
         var escapedBody = Escape(body);
         var host = Escape(Views.Ui.Host(widget.Url));
+        var audio = widget.Rule.Priority == AlertPriority.Silent ? "\n              <audio silent=\"true\"/>" : "";
         return $"""
-            <toast launch="history:{id}">
+            <toast launch="history:{id}">{audio}
               <visual>
                 <binding template="ToastGeneric">
                   <text>{title}</text>

@@ -52,6 +52,7 @@ public sealed class Store : IDisposable
             CREATE TABLE IF NOT EXISTS sample_blobs (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, hash TEXT NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS widget_history ON history(id,seq DESC);
+            CREATE TABLE IF NOT EXISTS metric_buckets (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, day INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, day));
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
@@ -318,9 +319,89 @@ public sealed class Store : IDisposable
             unreadable.Remove((typeof(Options), "1"));
     }
 
-    public void Save(Widget widget, Observation? sample = null, History? change = null, DateTimeOffset? confirmSince = null)
+    List<MetricEntry> LoadMetricBucket(Guid id, int day)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT data FROM metric_buckets WHERE id=$id AND day=$day";
+        cmd.Parameters.AddWithValue("$id", id.ToString("N"));
+        cmd.Parameters.AddWithValue("$day", day);
+        if (cmd.ExecuteScalar() is not byte[] raw)
+            return [];
+        try
+        {
+            return Decode<List<MetricEntry>>(raw);
+        }
+        catch (Exception ex) when (BadData(ex))
+        {
+            return [];
+        }
+    }
+
+    static List<MetricEntry> AppendMetricEntry(List<MetricEntry> entries, DateTimeOffset time, decimal value)
+    {
+        var sec = Metrics.SecOfDay(time);
+        var next = new List<MetricEntry>(entries.Count + 1);
+        next.AddRange(entries);
+        next.Add(new MetricEntry(sec, value));
+        if (next.Count > Metrics.MaxEntriesPerDay)
+            next.RemoveRange(0, next.Count - Metrics.MaxEntriesPerDay);
+        return next;
+    }
+
+    void WriteMetricBucket(SqliteTransaction tx, Guid id, int day, byte[] data, int cutoffDay)
+    {
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT OR REPLACE INTO metric_buckets VALUES($id,$day,$data)";
+            cmd.Parameters.AddWithValue("$id", id.ToString("N"));
+            cmd.Parameters.AddWithValue("$day", day);
+            cmd.Parameters.AddWithValue("$data", data);
+            cmd.ExecuteNonQuery();
+        }
+        using var prune = db.CreateCommand();
+        prune.Transaction = tx;
+        prune.CommandText = "DELETE FROM metric_buckets WHERE id=$id AND day < $cutoff";
+        prune.Parameters.AddWithValue("$id", id.ToString("N"));
+        prune.Parameters.AddWithValue("$cutoff", cutoffDay);
+        prune.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<MetricPoint> QueryMetrics(Guid id, DateTimeOffset fromUtc, DateTimeOffset? toUtc = null)
+    {
+        var end = toUtc ?? DateTimeOffset.UtcNow.AddMinutes(1);
+        int fromDay = Metrics.DayKey(fromUtc);
+        int toDay = Metrics.DayKey(end);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT day, data FROM metric_buckets WHERE id=$id AND day >= $from AND day <= $to ORDER BY day ASC";
+        cmd.Parameters.AddWithValue("$id", id.ToString("N"));
+        cmd.Parameters.AddWithValue("$from", fromDay);
+        cmd.Parameters.AddWithValue("$to", toDay);
+        using var reader = cmd.ExecuteReader();
+        var points = new List<MetricPoint>();
+        while (reader.Read())
+        {
+            int day = reader.GetInt32(0);
+            try
+            {
+                var list = Decode<List<MetricEntry>>((byte[])reader[1]);
+                foreach (var entry in list)
+                {
+                    var ts = Metrics.ToTimestamp(day, entry.Sec);
+                    if (ts >= fromUtc && ts <= end)
+                        points.Add(new MetricPoint(ts, entry.Val));
+                }
+            }
+            catch (Exception ex) when (BadData(ex)) { }
+        }
+        points.Sort((a, b) => a.Time.CompareTo(b.Time));
+        return points;
+    }
+
+    public void Save(Widget widget, Observation? sample = null, History? change = null, DateTimeOffset? confirmSince = null, decimal? metricValue = null)
     {
         (byte[] Sample, byte[]? SealedBlob, string? BlobHash, bool ClearBlob)? prepared = null;
+        (int Day, int CutoffDay, byte[] Data)? metricWrite = null;
         if (sample != null)
         {
             var existingHash = blobHashes.GetValueOrDefault(widget.Id);
@@ -328,6 +409,13 @@ public sealed class Store : IDisposable
                 ? LoadLegacyInlineImage(widget.Id)
                 : null;
             prepared = PrepareObservation(sample, existingHash, fallback);
+            if (metricValue is decimal mv && sample.Last is { } snap)
+            {
+                int day = Metrics.DayKey(snap.Time);
+                int cutoff = Metrics.DayKey(snap.Time.AddDays(-Metrics.RetentionDays));
+                var updated = AppendMetricEntry(LoadMetricBucket(widget.Id, day), snap.Time, mv);
+                metricWrite = (day, cutoff, Encode(updated));
+            }
         }
         using var tx = db.BeginTransaction();
         SaveConfig(widget, tx);
@@ -339,6 +427,8 @@ public sealed class Store : IDisposable
             else if (p.SealedBlob != null && p.BlobHash != null)
                 WriteBlob(tx, widget.Id, p.BlobHash, p.SealedBlob);
         }
+        if (metricWrite is { } mw)
+            WriteMetricBucket(tx, widget.Id, mw.Day, mw.Data, mw.CutoffDay);
         if (change != null)
         {
             if (change.WidgetId != widget.Id)
@@ -386,11 +476,18 @@ public sealed class Store : IDisposable
             return [];
         var knownHashes = updates.Keys.ToDictionary(id => id, id => blobHashes.GetValueOrDefault(id));
         var legacyImages = new Dictionary<Guid, byte[]>();
+        var metricInputs = new Dictionary<Guid, (int Day, int CutoffDay, List<MetricEntry> Entries)>();
         foreach (var (id, update) in updates)
         {
             if (update.Observation.Last is { Image.Length: 0 } s && !string.IsNullOrEmpty(s.ImageHash) &&
                 string.IsNullOrEmpty(knownHashes[id]) && LoadLegacyInlineImage(id) is { Length: > 0 } legacy)
                 legacyImages[id] = legacy;
+            if (update.MetricValue is decimal mv && update.Observation.Last is { } snap)
+            {
+                int day = Metrics.DayKey(snap.Time);
+                int cutoff = Metrics.DayKey(snap.Time.AddDays(-Metrics.RetentionDays));
+                metricInputs[id] = (day, cutoff, AppendMetricEntry(LoadMetricBucket(id, day), snap.Time, mv));
+            }
         }
         var encoded = await Task.Run(() => updates.Select(pair =>
         {
@@ -398,8 +495,11 @@ public sealed class Store : IDisposable
             if (update.Change != null && update.Change.WidgetId != id)
                 throw new InvalidDataException();
             var prepared = PrepareObservation(update.Observation, knownHashes.GetValueOrDefault(id), legacyImages.GetValueOrDefault(id));
+            (int Day, int CutoffDay, byte[] Data)? metric = metricInputs.TryGetValue(id, out var mi)
+                ? (mi.Day, mi.CutoffDay, Encode(mi.Entries))
+                : null;
             return (id, prepared.Sample, prepared.SealedBlob, prepared.BlobHash, prepared.ClearBlob,
-                change: update.Change == null ? null : Encode(update.Change));
+                metric, change: update.Change == null ? null : Encode(update.Change));
         }).ToArray());
         var valid = encoded.Where(item => current(item.id)).ToArray();
         if (valid.Length == 0)
@@ -412,6 +512,8 @@ public sealed class Store : IDisposable
                 Write("DELETE FROM sample_blobs WHERE id=$id", tx, item.id);
             else if (item.SealedBlob != null && item.BlobHash != null)
                 WriteBlob(tx, item.id, item.BlobHash, item.SealedBlob);
+            if (item.metric is { } mw)
+                WriteMetricBucket(tx, item.id, mw.Day, mw.Data, mw.CutoffDay);
             if (item.change != null)
                 Append(tx, item.id, item.change);
             else if (updates[item.id] is { ConfirmSince: { } since, Observation.LastAlert: { } stamp })
@@ -554,6 +656,7 @@ public sealed class Store : IDisposable
             {
                 Write("DELETE FROM samples WHERE id=$id", tx, w.Id);
                 Write("DELETE FROM sample_blobs WHERE id=$id", tx, w.Id);
+                Write("DELETE FROM metric_buckets WHERE id=$id", tx, w.Id);
                 reset.Add(w.Id);
             }
             SaveConfig(w, tx);
