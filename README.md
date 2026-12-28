@@ -8,7 +8,7 @@
 
 ![체험 페이지의 숫자, 예약 표, 상태, 그래프를 배치한 Windows 관리 화면](docs/site/assets/board.png)
 
-**[Windows 11 x64용 lens v0.2.0 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.2.0/lens-v0.2.0-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.2.0/lens-v0.2.0-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.2.0/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.2.0)
+**[Windows 11 x64용 lens v0.3.0 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/lens-v0.3.0-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.3.0/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.3.0)
 
 설치 파일은 코드 서명이 없습니다. 설치 전에 체크섬을 확인하세요. 브라우저 확장은 선택 사항이며 Chrome과 Microsoft Edge를 지원합니다.
 
@@ -24,8 +24,9 @@ Chrome이나 Microsoft Edge에서 바로 고르려면 [선택형 확장](docs/IN
 
 ## 무엇을 볼 수 있나요?
 
-- **숫자와 상태**는 원본 모양과 간결한 보기로 전환할 수 있습니다. 그라데이션 추세선과 최소·최대 범위, 임계 기준선을 함께 보고 증가·감소·변화량·변화율 조건으로 Windows 11 알림을 받으세요.
-- **표와 목록**은 일반 HTML 표뿐 아니라 ARIA 그리드(`[role=grid]`/`[role=table]`)와 정의 목록(`<dl>`)까지 지원합니다. 행·열 필터와 새 행·행 삭제 알림을 설정하세요.
+- **숫자와 상태**는 원본 모양과 간결한 보기로 전환할 수 있습니다. 그라데이션 추세선과 최소·최대 범위, 임계 기준선은 물론 최대 90일 **추이 분석(24시간·7일·30일·90일)**과 CSV 내보내기, **복합 조건(AND/OR)** 및 **조용한 알림**을 지원합니다.
+- **표와 목록**은 일반 HTML 표뿐 아니라 ARIA 그리드(`[role=grid]`/`[role=table]`), 정의 목록(`<dl>`), **Open Shadow DOM** 요소까지 지원합니다. 행·열 필터, 새 행·행 삭제 알림과 **특정 행·열 숫자 조건**을 설정하세요.
+- **초경량 JSON · RSS 피드**는 공개 JSON API(JSON Pointer)나 RSS 2.0 / Atom 1.0 피드를 브라우저 프로세스 0개로 빠르게 갱신합니다. 보안상 사설망·로컬 주소는 기본 차단되며 필요할 때만 설정에서 허용할 수 있습니다.
 - **그래프와 직접 자른 부분**은 원본 이미지를 보여 줍니다. 3단계 시각 민감도를 고르고 비율 유지·4방향 크기 조절과 선택적 제목바를 활용할 수 있습니다. 차트에서 숫자를 추측하지 않습니다.
 
 위젯은 **기본 5분마다** 읽은 마지막 결과를 표시하며, 위젯별 **활성 갱신 시간대(요일·시각)**와 **배터리 절약 정책**을 지정할 수 있습니다. 대상을 확정하지 못하면 마지막 정상값을 유지하고 확인을 요청합니다.
@@ -33,7 +34,7 @@ Chrome이나 Microsoft Edge에서 바로 고르려면 [선택형 확장](docs/IN
 ## 여러 위젯을 함께 관리하기
 
 - **정렬·필터·보기 전환**: 관리 창에서 정렬(추가순·이름순·최근 확인·다음 갱신·오류 우선), 유형 필터, 카드/리스트 보기를 전환하고 그룹 이름을 일괄 변경하세요.
-- **배치 프리셋과 스마트 정렬**: 오른쪽 사이드바·격자·그룹별 자동 정렬과 이름 있는 레이아웃 프리셋을 지원하며, 다중 모니터를 분리했다가 다시 연결해도 원래 모니터 좌표를 복원합니다.
+- **배치 프리셋 · 스마트 정렬 · 그룹 보드**: 오른쪽 사이드바·격자·그룹별 자동 정렬과 이름 있는 레이아웃 프리셋을 지원하며, 그룹 전체를 하나의 접이식 **그룹 보드 창**으로 묶어 볼 수도 있습니다. 다중 모니터를 분리했다가 다시 연결해도 원래 모니터 좌표를 복원합니다.
 - **알림과 변경 기록**: Windows 11 Toast 알림에서 바로 **변경 기록**, **원본 열기**, **1시간 무음**을 실행할 수 있습니다. 기록 검색, Diff 강조, 위젯별 삭제와 CSV/JSON 내보내기를 지원합니다. [알림과 변경 기록](docs/GUIDE.md#보기와-알림) · [로컬 진단과 복구](docs/GUIDE.md#로컬-진단과-복구)
 
 ## 내 PC에서 동작합니다
