@@ -40,6 +40,27 @@ public readonly record struct Clip(double X, double Y, double Width, double Heig
         Width is >= 2 and <= 4096 && Height is >= 2 and <= 4096 && Width * Height <= 6_000_000;
 }
 
+public sealed record SemanticFingerprint
+{
+    public string NearbyLabel { get; init; } = "";
+    public string Role { get; init; } = "";
+    public string ValuePattern { get; init; } = "";
+    public string UnitHint { get; init; } = "";
+    public string[] AncestorRoles { get; init; } = [];
+    public string SiblingContext { get; init; } = "";
+    public string LastKnownText { get; init; } = "";
+    public double[] NormBox { get; init; } = [];
+    public string DomDigest { get; init; } = "";
+
+    public bool Valid() =>
+        NearbyLabel is { Length: <= 120 } && Role is { Length: <= 40 } &&
+        ValuePattern is { Length: <= 40 } && UnitHint is { Length: <= 16 } &&
+        AncestorRoles is { Length: <= 4 } && AncestorRoles.All(r => r is { Length: <= 40 }) &&
+        SiblingContext is { Length: <= 120 } && LastKnownText is { Length: <= 120 } &&
+        (NormBox is { Length: 0 } || (NormBox is { Length: 4 } && NormBox.All(v => double.IsFinite(v) && v is >= -0.05 and <= 1.05))) &&
+        DomDigest is { Length: <= 32 };
+}
+
 public sealed record Anchor
 {
     public int V { get; init; } = 1;
@@ -69,6 +90,7 @@ public sealed record Anchor
     public double[]? Region { get; init; }
     public double[]? Offset { get; init; }
     public int[] Viewport { get; init; } = [1200, 800];
+    public SemanticFingerprint? Semantic { get; init; }
 
     public bool Valid() => V == 1 && Tag is { Length: > 0 and < 60 } && Tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
         Path is { Length: <= 4096 } && Attrs is { Count: <= 10 } && Attrs.All(p => p.Key.Length <= 32 && p.Value is { Length: <= 150 }) &&
@@ -82,7 +104,89 @@ public sealed record Anchor
             Offset is [_, _, >= 2 and <= 4096, >= 2 and <= 4096, >= 2, >= 2] &&
             Offset.All(n => n is >= -16384 and <= 16384) && Offset[2] * Offset[3] <= 6_000_000 &&
             Offset[0] < Offset[4] && Offset[1] < Offset[5] && Offset[0] + Offset[2] > 0 && Offset[1] + Offset[3] > 0) &&
-        Viewport is [> 0 and <= 16384, > 0 and <= 16384];
+        Viewport is [> 0 and <= 16384, > 0 and <= 16384] &&
+        (Semantic == null || Semantic.Valid());
+}
+
+public enum HealingStatus
+{
+    None,
+    Analyzing,
+    ProposalReady,
+    Accepted,
+    Rejected,
+    Unavailable
+}
+
+public sealed record HealingCandidate(
+    int CandidateIndex,
+    Anchor ProposedAnchor,
+    Reading PreviewReading,
+    double Confidence,
+    string Reason,
+    string Source)
+{
+    public bool Valid() =>
+        CandidateIndex >= 0 &&
+        ProposedAnchor?.Valid() == true &&
+        ProposedAnchor.CanRefresh &&
+        PreviewReading?.Valid() == true &&
+        ProposedAnchor.Kind == PreviewReading.Kind &&
+        double.IsFinite(Confidence) && Confidence is >= 0 and <= 1 &&
+        Reason is { Length: <= 160 } &&
+        Source is "heuristic" or "local-slm";
+}
+
+public sealed record HealingProposal(
+    Guid WidgetId,
+    DateTimeOffset CreatedAt,
+    string Url,
+    string DomDigest,
+    HealingCandidate[] Candidates,
+    byte[]? BeforePreview,
+    byte[]? AfterPreview,
+    string OriginalError,
+    HealingStatus Status = HealingStatus.ProposalReady)
+{
+    public bool Valid() =>
+        WidgetId != Guid.Empty &&
+        Wire.IsWeb(Url) &&
+        DomDigest is { Length: <= 32 } &&
+        Enum.IsDefined(Status) &&
+        Candidates is { Length: >= 1 and <= 3 } &&
+        Candidates.All(c => c?.Valid() == true) &&
+        OriginalError is { Length: <= 300 };
+}
+
+public sealed record LocalAiOptions
+{
+    public bool Enabled { get; init; }
+    public string Provider { get; init; } = "ollama";
+    public string Endpoint { get; init; } = "http://127.0.0.1:11434";
+    public string Model { get; init; } = "";
+    public int TimeoutSeconds { get; init; } = 15;
+    public bool EnableAnchorHealing { get; init; } = true;
+    public bool EnableSemanticAlerts { get; init; }
+
+    public static bool IsLoopbackEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint) || endpoint.Length > 256 || endpoint.Any(char.IsControl))
+            return false;
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+            return false;
+        if (uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
+            return false;
+        var host = uri.Host.Trim('[', ']').TrimEnd('.').ToLowerInvariant();
+        if (host == "localhost")
+            return true;
+        return System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip);
+    }
+
+    public bool Valid() =>
+        Provider is "ollama" or "foundry-local" &&
+        IsLoopbackEndpoint(Endpoint) &&
+        Model is { Length: <= 128 } && !Model.Any(char.IsControl) &&
+        TimeoutSeconds is >= 5 and <= 45;
 }
 
 public sealed record Reading
@@ -254,6 +358,8 @@ public sealed record Options
     public string[] RecentUrls { get; init; } = [];
     public BatteryPolicy Battery { get; init; } = BatteryPolicy.Normal;
     public bool AllowPrivateFeeds { get; init; }
+    public string RssHubBaseUrl { get; init; } = "";
+    public LocalAiOptions LocalAi { get; init; } = new();
     public string[] DockedGroups { get; init; } = [];
     public Dictionary<string, SavedRect>? BoardLayouts { get; init; }
     public LayoutPreset[] Presets { get; init; } = [];

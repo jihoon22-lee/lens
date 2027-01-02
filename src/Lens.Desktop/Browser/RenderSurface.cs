@@ -65,7 +65,7 @@ internal sealed class RenderSurface : IDisposable
         // These filters belong to the background document only. Interactive login
         // and forms in the user's browser use a different WebView2 controller.
         Page.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
-            CoreWebView2WebResourceRequestSourceKinds.Document);
+            CoreWebView2WebResourceRequestSourceKinds.All);
         Page.WebResourceRequested += (_, e) =>
         {
             if (e.Request.Method is "GET" or "HEAD" or "OPTIONS")

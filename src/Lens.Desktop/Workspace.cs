@@ -1,5 +1,6 @@
 using System.Net.NetworkInformation;
 using System.Windows.Threading;
+using Lens.Desktop.Ai;
 using Lens.Desktop.Browser;
 
 namespace Lens.Desktop;
@@ -12,6 +13,7 @@ internal sealed class Workspace : IDisposable
     public readonly FeedFetcher Feeds;
     public readonly RecoveryFiles Recovery;
     public readonly DiagnosticLog Diagnostics = new();
+    readonly LocalLlmClient localLlm = new();
     internal readonly RecoveryCoordinator RecoveryQueue;
     internal Func<bool>? BatteryProbe { get; set; }
     CancellationTokenSource? wakeWait;
@@ -30,6 +32,8 @@ internal sealed class Workspace : IDisposable
     readonly HashSet<Guid> busy = [];
     readonly Dictionary<Guid, CancellationTokenSource> pending = [];
     readonly HashSet<Guid> retryAfterResume = [];
+    readonly Dictionary<Guid, int> targetFailureStreak = [];
+    readonly Dictionary<Guid, HealingProposal> healingProposals = [];
     DateTimeOffset lastTick = DateTimeOffset.MinValue;
     public Options Options { get; private set; }
     public event Action<Guid>? Changed;
@@ -58,6 +62,11 @@ internal sealed class Workspace : IDisposable
             widgets.Add(widget.Id, widget);
             var loaded = Store.Last(widget.Id, includeImage: false);
             observations.Add(widget.Id, Paused(widget) ? loaded with { Pending = null } : loaded);
+        }
+        foreach (var (pid, proposal) in Store.LoadHealingProposals())
+        {
+            if (widgets.ContainsKey(pid))
+                healingProposals[pid] = proposal;
         }
         if (Store.NeedsUpgrade)
         {
@@ -128,6 +137,43 @@ internal sealed class Workspace : IDisposable
     static Observation StripImage(Observation obs) =>
         obs.Last is { Image.Length: > 0 } snap ? obs with { Last = snap.WithoutImage() } : obs;
     public bool IsBusy(Guid id) => busy.Contains(id);
+    public HealingProposal? ActiveHealingProposal(Guid id) => healingProposals.GetValueOrDefault(id);
+    public void AcceptHealingProposal(Guid id, int candidateIndex = 0)
+    {
+        if (Find(id) is not { } w || !healingProposals.TryGetValue(id, out var proposal))
+            return;
+        var candidate = proposal.Candidates.FirstOrDefault(c => c.CandidateIndex == candidateIndex) ?? proposal.Candidates[0];
+        if (!candidate.ProposedAnchor.Valid() || !candidate.ProposedAnchor.CanRefresh)
+            return;
+        var updated = w with { Target = candidate.ProposedAnchor, ManualOnly = false };
+        var prev = Last(id);
+        var beforeText = prev.Last != null ? Comparison.Describe(w, prev.Last.Reading) : "";
+        var afterText = Comparison.Describe(updated, candidate.PreviewReading);
+        var history = new History(id, DateTimeOffset.UtcNow, beforeText, afterText, null, null, false)
+        {
+            Summary = $"앵커 자체 치유 적용 ({candidate.Source})  ·  {candidate.Reason}"
+        };
+        var clearedObs = prev with
+        {
+            Error = "",
+            FailureKind = ErrorKind.None,
+            NetworkFailures = 0,
+            Pending = null
+        };
+        healingProposals.Remove(id);
+        targetFailureStreak.Remove(id);
+        Store.DeleteHealingProposal(id);
+        Set(updated, clearedObs, history);
+        Diagnostics.Record("healing", "accepted");
+    }
+    public void RejectHealingProposal(Guid id)
+    {
+        if (!healingProposals.Remove(id, out var proposal))
+            return;
+        Store.MarkHealingRejected(id, proposal.DomDigest);
+        Diagnostics.Record("healing", "rejected");
+        Changed?.Invoke(id);
+    }
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
     public bool IsDocked(Widget w) => w.Group.Length > 0 && Options.DockedGroups.Contains(w.Group);
@@ -346,6 +392,13 @@ internal sealed class Workspace : IDisposable
             return;
         }
         var result = Comparison.Observe(w, old, initial, Options, reset);
+        if (reset)
+        {
+            healingProposals.Remove(w.Id);
+            targetFailureStreak.Remove(w.Id);
+            Store.DeleteHealingProposal(w.Id);
+            Feeds.ClearCache(w.Id);
+        }
         Set(w, result.Observation, result.Change, confirmSince: result.ConfirmSince, metricValue: result.MetricValue);
         if (result.Notify)
             Notify?.Invoke(w, Comparison.Describe(w, initial.Reading));
@@ -383,6 +436,9 @@ internal sealed class Workspace : IDisposable
         trash.Add(id, removed);
         widgets.Remove(id);
         observations.Remove(id);
+        healingProposals.Remove(id);
+        targetFailureStreak.Remove(id);
+        Feeds.ClearCache(id);
         ReleaseWidgetImage(id);
         Invalidate(id);
         Changed?.Invoke(id);
@@ -593,7 +649,17 @@ internal sealed class Workspace : IDisposable
             var completed = DateTimeOffset.UtcNow;
             var state = Last(w.Id);
             Assessment assessment;
-            if (result.Sample is { } good)
+            if (result.NotModified)
+            {
+                assessment = new(state with
+                {
+                    Attempted = completed,
+                    Error = "",
+                    FailureKind = ErrorKind.None,
+                    NetworkFailures = 0
+                }, null, false);
+            }
+            else if (result.Sample is { } good)
             {
                 var observed = Comparison.Observe(latest, state, good, Options);
                 assessment = observed with { Observation = observed.Observation with { Attempted = completed } };
@@ -651,11 +717,17 @@ internal sealed class Workspace : IDisposable
         try
         {
             bool Current(Guid id) => !closed && widgets.ContainsKey(id) && expected[id] == versions.GetValueOrDefault(id);
-            var results = await Renderer.RefreshPage(batch, Current, source.Token, id => Last(id).Last);
+            var results = await Renderer.RefreshPage(
+                batch,
+                Current,
+                source.Token,
+                id => Last(id).Last,
+                id => !healingProposals.ContainsKey(id) && targetFailureStreak.GetValueOrDefault(id) >= 1);
             if (closed)
                 return;
             var completed = DateTimeOffset.UtcNow;
             var updates = new Dictionary<Guid, Assessment>();
+            var healingTriggers = new List<(Widget Widget, Refresh Result, long Version)>();
             foreach (var result in results)
             {
                 var id = result.Id;
@@ -664,6 +736,9 @@ internal sealed class Workspace : IDisposable
                 var state = Last(id);
                 if (result.Sample is { } good)
                 {
+                    targetFailureStreak.Remove(id);
+                    if (healingProposals.Remove(id))
+                        Store.DeleteHealingProposal(id);
                     var update = Comparison.Observe(w, state, good, Options);
                     updates[id] = update with { Observation = update.Observation with { Attempted = completed } };
                 }
@@ -676,6 +751,19 @@ internal sealed class Workspace : IDisposable
                         var locked = w with { Target = w.Target with { AutoEligible = false }, ManualOnly = true };
                         widgets[id] = locked;
                         Store.Save(locked);
+                        targetFailureStreak.Remove(id);
+                    }
+                    else if (result.FailureKind is ErrorKind.TargetMissing or ErrorKind.SchemaChanged)
+                    {
+                        var streak = targetFailureStreak.GetValueOrDefault(id) + 1;
+                        targetFailureStreak[id] = streak;
+                        if (streak >= 2 && w.Source == SourceKind.Web && !w.DirectOnly &&
+                            result.Candidates is { Length: > 0 } && !Store.IsHealingRejected(id, result.DomDigest))
+                            healingTriggers.Add((w, result, expected[id]));
+                    }
+                    else
+                    {
+                        targetFailureStreak.Remove(id);
                     }
                     updates[id] = new(state with
                     {
@@ -698,6 +786,8 @@ internal sealed class Workspace : IDisposable
             foreach (var id in saved)
                 if (updates[id].Notify && Current(id) && Last(id).Last is { } good)
                     Notify?.Invoke(widgets[id], Comparison.Describe(widgets[id], good.Reading));
+            foreach (var (hw, hres, hversion) in healingTriggers)
+                _ = BuildHealingProposalAsync(hw, hres, hversion);
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
@@ -726,6 +816,64 @@ internal sealed class Workspace : IDisposable
             PlanNextTick();
         }
     }
+    async Task BuildHealingProposalAsync(Widget w, Refresh result, long expectedVersion)
+    {
+        var raw = result.Candidates;
+        if (raw == null || raw.Length == 0 || closed)
+            return;
+        var localAi = Options.LocalAi;
+        var beforePreview = Last(w.Id).Last?.Preview;
+        try
+        {
+            var ranked = raw
+                .Where(c => c.Valid() && c.Confidence >= 0.25)
+                .OrderByDescending(c => c.Confidence)
+                .ToList();
+            if (ranked.Count == 0)
+                return;
+
+            if (localAi.Enabled && localAi.EnableAnchorHealing && !string.IsNullOrWhiteSpace(localAi.Model))
+            {
+                var pick = await localLlm.PickHealingCandidateAsync(localAi, w.Target, ranked);
+                if (pick != null && pick.BestCandidateIndex >= 0 && pick.BestCandidateIndex < ranked.Count)
+                {
+                    var chosen = ranked[pick.BestCandidateIndex] with
+                    {
+                        Confidence = pick.Confidence,
+                        Reason = string.IsNullOrWhiteSpace(pick.Reason) ? ranked[pick.BestCandidateIndex].Reason : pick.Reason,
+                        Source = "local-slm"
+                    };
+                    ranked.RemoveAt(pick.BestCandidateIndex);
+                    ranked.Insert(0, chosen);
+                }
+            }
+
+            var top = ranked.Where(c => c.Confidence >= 0.65).Take(3).ToArray();
+            if (top.Length == 0 || closed || versions.GetValueOrDefault(w.Id) != expectedVersion || !widgets.ContainsKey(w.Id))
+                return;
+            if (Store.IsHealingRejected(w.Id, result.DomDigest))
+                return;
+
+            var proposal = new HealingProposal(
+                w.Id,
+                DateTimeOffset.UtcNow,
+                w.Url,
+                result.DomDigest,
+                top,
+                beforePreview,
+                null,
+                result.Error,
+                HealingStatus.ProposalReady);
+            if (!proposal.Valid())
+                return;
+            Store.SaveHealingProposal(proposal);
+            healingProposals[w.Id] = proposal;
+            Diagnostics.Record("healing", "proposal_ready");
+            Changed?.Invoke(w.Id);
+        }
+        catch (Exception) { }
+    }
+
     public static string Time(DateTimeOffset? moment) => moment?.LocalDateTime.ToString("MM.dd HH:mm") ?? "기록 없음";
     public string Status(Widget w)
     {
@@ -770,6 +918,7 @@ internal sealed class Workspace : IDisposable
         foreach (var source in pending.Values.Distinct().ToArray())
             source.Cancel();
         RecoveryQueue.Dispose();
+        localLlm.Dispose();
         Feeds.Dispose();
         Renderer.Dispose();
         Store.Dispose();

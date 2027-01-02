@@ -19,6 +19,7 @@ internal sealed class BrowserWindow : Window
     readonly TextBlock zoomLabel;
     readonly Button select;
     readonly CheckBox keepOpen;
+    readonly JsonTrafficObserver traffic = new();
     PageTools? tools;
     CoreWebView2? web;
     bool picking, reading, closing;
@@ -76,7 +77,7 @@ internal sealed class BrowserWindow : Window
 
         timer.Tick += (_, _) => RunAsync(this, Poll);
         Loaded += (_, _) => RunAsync(this, Initialize);
-        Closed += (_, _) => { closing = true; generation++; timer.Stop(); page.Dispose(); };
+        Closed += (_, _) => { closing = true; generation++; timer.Stop(); traffic.Dispose(); page.Dispose(); };
     }
 
     void OpenRecentMenu(FrameworkElement anchor)
@@ -112,6 +113,7 @@ internal sealed class BrowserWindow : Window
             return;
         web = page.CoreWebView2;
         PageTools.Configure(web, true);
+        traffic.Attach(web);
         web.SourceChanged += (_, _) =>
         {
             if (Wire.IsWeb(web.Source))
@@ -124,6 +126,7 @@ internal sealed class BrowserWindow : Window
         {
             generation++;
             tools = null;
+            traffic.Clear();
             SelectionState(false);
             select.IsEnabled = false;
             status.Text = "페이지를 열고 있습니다…";
@@ -264,7 +267,12 @@ internal sealed class BrowserWindow : Window
             }
             if (stamp != generation || closing || url != web.Source)
                 return;
-            var created = EditorWindow.Preview(this, space, url, data.Anchor!, sample, existing);
+            JsonPromotionCandidate? jsonPromotion = null;
+            if (existing == null && data.Reading.Kind is "value" or "list")
+                jsonPromotion = await FindVerifiedJsonPromotionAsync(data.Reading);
+            if (stamp != generation || closing || url != web.Source)
+                return;
+            var created = EditorWindow.Preview(this, space, url, data.Anchor!, sample, existing, jsonPromotion: jsonPromotion);
             if (created != null)
             {
                 SavedId = created;
@@ -284,5 +292,38 @@ internal sealed class BrowserWindow : Window
         }
         catch { if (stamp == generation && !closing) { SelectionState(false); status.Text = "선택을 읽지 못했습니다. 영역을 다시 골라 주세요."; } }
         finally { reading = false; }
+    }
+
+    async Task<JsonPromotionCandidate?> FindVerifiedJsonPromotionAsync(Reading reading)
+    {
+        foreach (var entry in traffic.Snapshot())
+        {
+            var match = JsonMatcher.Match(entry.Url, entry.Body, reading, 10);
+            if (match == null)
+                continue;
+            try
+            {
+                var feed = new FeedSource { Pointer = match.JsonPointer, Fields = match.Fields };
+                var verified = await space.Feeds.TestAsync(match.EndpointUrl, SourceKind.Json, feed, 10, space.Options.AllowPrivateFeeds);
+                if (verified.Reading == null || !verified.Reading.Valid())
+                    continue;
+                if (verified.Reading.Kind != reading.Kind)
+                    continue;
+                if (reading.Kind == "value")
+                {
+                    var a = reading.Text.Trim();
+                    var b = verified.Reading.Text.Trim();
+                    var sameText = string.Equals(a, b, StringComparison.Ordinal);
+                    var sameNum = Comparison.Number(a) is decimal na && Comparison.Number(b) is decimal nb && Math.Abs(na - nb) <= 0.0001m;
+                    if (!sameText && !sameNum)
+                        continue;
+                }
+                else if (verified.Reading.Rows.Length < Math.Min(3, reading.Rows.Length))
+                    continue;
+                return match with { MatchedReading = verified.Reading };
+            }
+            catch (Exception) { }
+        }
+        return null;
     }
 }

@@ -5,7 +5,8 @@ using System.Windows.Threading;
 namespace Lens.Desktop.Browser;
 
 internal sealed record Refresh(Guid Id, Snapshot? Sample, string Error, bool Ambiguous = false,
-    bool Transient = false, ErrorKind FailureKind = ErrorKind.None);
+    bool Transient = false, ErrorKind FailureKind = ErrorKind.None, bool NotModified = false,
+    HealingCandidate[]? Candidates = null, string DomDigest = "");
 
 internal sealed class Renderer : IDisposable
 {
@@ -163,7 +164,8 @@ internal sealed class Renderer : IDisposable
         a.Rows.Zip(b.Rows).All(pair => pair.First.SequenceEqual(pair.Second));
 
     public async Task<Refresh[]> RefreshPage(IReadOnlyList<Widget> batch, Func<Guid, bool>? current = null,
-        CancellationToken cancellation = default, Func<Guid, Snapshot?>? previousSnapshot = null)
+        CancellationToken cancellation = default, Func<Guid, Snapshot?>? previousSnapshot = null,
+        Func<Guid, bool>? wantHealingCandidates = null)
     {
         bool Needed(Widget w) => !disposed && !cancellation.IsCancellationRequested && (current?.Invoke(w.Id) ?? true);
         var waiting = batch.Where(w => !w.DirectOnly && Needed(w)).ToDictionary(w => w.Id);
@@ -176,10 +178,11 @@ internal sealed class Renderer : IDisposable
         var groups = waiting.Values.GroupBy(w => JsonSerializer.Serialize(w.Target, Wire.Json))
             .Select(g => g.ToArray()).ToArray();
         void Finish(Widget w, Snapshot? sample, string error = "", bool ambiguous = false,
-            bool transient = false, ErrorKind kind = ErrorKind.None)
+            bool transient = false, ErrorKind kind = ErrorKind.None,
+            HealingCandidate[]? candidates = null, string domDigest = "")
         {
             if (waiting.Remove(w.Id) && Needed(w))
-                results.Add(new(w.Id, sample, error, ambiguous, transient, kind));
+                results.Add(new(w.Id, sample, error, ambiguous, transient, kind, false, candidates, domDigest));
         }
         bool acquired = false;
         bool reusable = false;
@@ -296,7 +299,14 @@ internal sealed class Renderer : IDisposable
             {
                 var detail = details.TryGetValue(w.Id, out var info) ? info : (Explain(null), ErrorKind.TargetMissing);
                 diagnostics?.Record("refresh", detail.Item2.ToString());
-                Finish(w, null, detail.Item1, kind: detail.Item2);
+                HealingCandidate[]? candidates = null;
+                string domDigest = "";
+                if (!surface.Failed && detail.Item2 is ErrorKind.TargetMissing or ErrorKind.SchemaChanged &&
+                    wantHealingCandidates?.Invoke(w.Id) == true && tools != null)
+                {
+                    (candidates, domDigest) = await tools.ExtractCandidates(w.Target, 12);
+                }
+                Finish(w, null, detail.Item1, kind: detail.Item2, candidates: candidates, domDigest: domDigest);
             }
             reusable = !surface.Failed;
         }

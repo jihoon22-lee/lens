@@ -15,10 +15,19 @@ internal sealed class FeedFetcher : IDisposable
     readonly HttpClient publicClient;
     readonly HttpClient privateClient;
     readonly Queue<int> durationsMs = new();
+    readonly object cacheGate = new();
+    readonly Dictionary<Guid, (string Url, string? ETag, string? LastModified)> validators = [];
     bool disposed;
 
     public int Refreshes { get; private set; }
+    public int NotModifiedHits { get; private set; }
     public int[] RefreshDurationsMs() => durationsMs.ToArray();
+
+    public void ClearCache(Guid widgetId)
+    {
+        lock (cacheGate)
+            validators.Remove(widgetId);
+    }
 
     public FeedFetcher(DiagnosticLog? diagnostics = null)
     {
@@ -100,7 +109,21 @@ internal sealed class FeedFetcher : IDisposable
             if (disposed)
                 return new(widget.Id, null, "앱이 종료 중입니다.", FailureKind: ErrorKind.TargetMissing);
             Refreshes++;
-            var body = await DownloadAsync(widget.Url, allowPrivate, cancellation);
+            (string Url, string? ETag, string? LastModified)? cached;
+            lock (cacheGate)
+                cached = validators.TryGetValue(widget.Id, out var entry) && entry.Url == widget.Url ? entry : null;
+            var (body, notModified, etag, lastMod) = await DownloadConditionalAsync(
+                widget.Url, allowPrivate, cached?.ETag, cached?.LastModified, cancellation);
+            if (etag != null || lastMod != null)
+            {
+                lock (cacheGate)
+                    validators[widget.Id] = (widget.Url, etag ?? cached?.ETag, lastMod ?? cached?.LastModified);
+            }
+            if (notModified)
+            {
+                NotModifiedHits++;
+                return new(widget.Id, null, "", NotModified: true);
+            }
             var parsed = widget.Source == SourceKind.Json
                 ? FeedParser.ParseJson(body, widget.Feed?.Pointer ?? "", widget.Feed?.Fields ?? "", widget.Limit)
                 : FeedParser.ParseSyndication(body, widget.Limit);
@@ -145,6 +168,13 @@ internal sealed class FeedFetcher : IDisposable
 
     async Task<string> DownloadAsync(string url, bool allowPrivate, CancellationToken cancellation)
     {
+        var (body, _, _, _) = await DownloadConditionalAsync(url, allowPrivate, null, null, cancellation);
+        return body;
+    }
+
+    async Task<(string Body, bool NotModified, string? ETag, string? LastModified)> DownloadConditionalAsync(
+        string url, bool allowPrivate, string? etag, string? lastModified, CancellationToken cancellation)
+    {
         var current = url;
         var client = allowPrivate ? privateClient : publicClient;
         for (int hop = 0; hop <= MaxRedirects; hop++)
@@ -155,8 +185,21 @@ internal sealed class FeedFetcher : IDisposable
             if (!allowPrivate && FeedParser.IsLocalHostname(uri.Host))
                 throw new LensException("로컬·사설망 주소는 보안상 차단됩니다. 설정에서 ‘로컬 · 사설망 피드 허용’을 켜면 사용할 수 있습니다.");
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (hop == 0)
+            {
+                if (!string.IsNullOrEmpty(etag))
+                    req.Headers.TryAddWithoutValidation("If-None-Match", etag);
+                if (!string.IsNullOrEmpty(lastModified))
+                    req.Headers.TryAddWithoutValidation("If-Modified-Since", lastModified);
+            }
             using var res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellation);
             var code = (int)res.StatusCode;
+            if (code == 304)
+            {
+                var nextEtag = res.Headers.ETag?.Tag;
+                var nextLastMod = res.Content.Headers.LastModified?.ToString("R");
+                return ("", true, nextEtag, nextLastMod);
+            }
             if (code is 301 or 302 or 303 or 307 or 308 && res.Headers.Location is { } loc)
             {
                 if (hop == MaxRedirects)
@@ -187,7 +230,9 @@ internal sealed class FeedFetcher : IDisposable
                     throw new LensException("피드 응답 크기가 1MB를 초과합니다.");
                 buffer.Write(chunk, 0, read);
             }
-            return Encoding.UTF8.GetString(buffer.ToArray());
+            var resEtag = res.Headers.ETag?.Tag;
+            var resLastMod = res.Content.Headers.LastModified?.ToString("R");
+            return (Encoding.UTF8.GetString(buffer.ToArray()), false, resEtag, resLastMod);
         }
         throw new LensException("피드 주소를 확인할 수 없습니다.");
     }

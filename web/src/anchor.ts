@@ -1,5 +1,24 @@
 export type Kind = 'value' | 'list' | 'area'
 export type Rect = { x: number; y: number; width: number; height: number }
+export type SemanticFingerprint = {
+  nearbyLabel: string
+  role: string
+  valuePattern: string
+  unitHint: string
+  ancestorRoles: string[]
+  siblingContext: string
+  lastKnownText: string
+  normBox: number[]
+  domDigest: string
+}
+export type HealingCandidate = {
+  candidateIndex: number
+  proposedAnchor: Anchor
+  previewReading: Reading
+  confidence: number
+  reason: string
+  source: 'heuristic' | 'local-slm'
+}
 export type Anchor = {
   v: 1
   autoEligible?: boolean
@@ -22,6 +41,7 @@ export type Anchor = {
   shadowHosts?: string[]
   // Pixel offsets from a uniquely identifiable element when a crop spans siblings.
   offset?: number[] | null
+  semantic?: SemanticFingerprint | null
 }
 export type Reading = {
   clip: Rect
@@ -339,6 +359,235 @@ function classHints(el: Element) {
 function looksNumeric(el: Element) {
   return /^[^\d]*[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[^\d]*$/.test(words(el))
 }
+function cleanCtl(s: string, max: number) {
+  return s
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+}
+function classifyValue(text: string, kind: Kind): { pattern: string; unit: string } {
+  if (kind === 'area') return { pattern: 'AREA', unit: '' }
+  if (kind === 'list') return { pattern: 'LIST', unit: '' }
+  const t = text.trim()
+  if (!t) return { pattern: 'EMPTY', unit: '' }
+  if (/₩|원\s*$/.test(t)) return { pattern: 'CURRENCY_KRW', unit: t.includes('원') ? '원' : '₩' }
+  if (/\$|USD/i.test(t)) return { pattern: 'CURRENCY_USD', unit: t.includes('$') ? '$' : 'USD' }
+  if (/€|EUR/i.test(t)) return { pattern: 'CURRENCY_EUR', unit: t.includes('€') ? '€' : 'EUR' }
+  if (/¥|JPY/i.test(t)) return { pattern: 'CURRENCY_JPY', unit: t.includes('¥') ? '¥' : 'JPY' }
+  if (/%$/.test(t)) return { pattern: 'PERCENT', unit: '%' }
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) return { pattern: 'DATE_ISO', unit: '' }
+  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) return { pattern: 'COUNTDOWN', unit: '' }
+  if (/^\d+\s*\/\s*\d+$/.test(t)) return { pattern: 'RATIO', unit: '/' }
+  const unitMatch = t.match(/[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([A-Za-z가-힣%°]+)$/)
+  if (unitMatch) {
+    return { pattern: unitMatch[1] ? 'FLOAT_UNIT' : 'INT_UNIT', unit: cleanCtl(unitMatch[2] || '', 16) }
+  }
+  if (/^[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)$/.test(t)) return { pattern: 'INT', unit: '' }
+  if (/^[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d+$/.test(t)) return { pattern: 'FLOAT', unit: '' }
+  return { pattern: 'TEXT', unit: '' }
+}
+function implicitRole(el: Element): string {
+  const explicit = el.getAttribute('role')
+  if (explicit) return cleanCtl(explicit, 40)
+  const tag = tags(el)
+  if (tag === 'td' || tag === 'th') return 'cell'
+  if (tag === 'tr') return 'row'
+  if (tag === 'table') return 'table'
+  if (/^h[1-6]$/.test(tag)) return 'heading'
+  if (tag === 'a') return 'link'
+  if (tag === 'button') return 'button'
+  if (tag === 'li') return 'listitem'
+  if (tag === 'ul' || tag === 'ol' || tag === 'dl') return 'list'
+  return tag.slice(0, 40)
+}
+function ancestorRoleChain(el: Element): string[] {
+  const roles: string[] = []
+  let p = composedParent(el)
+  while (p && p !== document.body && roles.length < 4) {
+    const r = p.getAttribute('role') || tags(p)
+    if (r && r !== 'div' && r !== 'span') roles.push(cleanCtl(r, 40))
+    p = composedParent(p)
+  }
+  return roles
+}
+function siblingSummary(el: Element): string {
+  // Record only structural neighbor tags/roles, never unrelated neighbor text content.
+  const prev = el.previousElementSibling ? implicitRole(el.previousElementSibling) : ''
+  const next = el.nextElementSibling ? implicitRole(el.nextElementSibling) : ''
+  return cleanCtl([prev && `prev:${prev}`, next && `next:${next}`].filter(Boolean).join(' '), 120)
+}
+export function computeDomDigest(): string {
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x100000001b3n
+  const mask = 0xffffffffffffffffn
+  const push = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      hash ^= BigInt(str.charCodeAt(i))
+      hash = (hash * prime) & mask
+    }
+  }
+  const landmarks = document.querySelectorAll('main,article,section,header,nav,table,h1,h2,h3,[role]')
+  let count = 0
+  for (const el of landmarks) {
+    if (++count > 250) break
+    push(tags(el))
+    const role = el.getAttribute('role')
+    if (role) push(':' + role)
+    push('|')
+  }
+  return hash.toString(16).padStart(16, '0').slice(0, 16)
+}
+export function fingerprint(
+  el: Element,
+  base?: Pick<Anchor, 'kind' | 'label' | 'title'>,
+): SemanticFingerprint {
+  const kind = base?.kind ?? kindOf(el, false)
+  const rawText = kind === 'area' ? '' : words(el)
+  const { pattern, unit } = classifyValue(rawText, kind)
+  const r = el.getBoundingClientRect()
+  const vw = Math.max(1, innerWidth)
+  const vh = Math.max(1, innerHeight)
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, Math.round(v * 1000) / 1000))
+  const normBox = [
+    clamp01((r.left + r.width / 2) / vw),
+    clamp01((r.top + r.height / 2) / vh),
+    clamp01(r.width / vw),
+    clamp01(r.height / vh),
+  ]
+  return {
+    nearbyLabel: cleanCtl(base?.label || label(el) || base?.title || contextTitle(el), 120),
+    role: implicitRole(el),
+    valuePattern: pattern,
+    unitHint: unit,
+    ancestorRoles: ancestorRoleChain(el),
+    siblingContext: siblingSummary(el),
+    lastKnownText: cleanCtl(rawText, 120),
+    normBox,
+    domDigest: computeDomDigest(),
+  }
+}
+function tokenize(s: string): Set<string> {
+  const tokens = s
+    .toLowerCase()
+    .split(/[^a-z0-9가-힣]+/)
+    .filter((t) => t.length >= 2)
+  return new Set(tokens)
+}
+function jaccard(a: string, b: string): number {
+  const ta = tokenize(a)
+  const tb = tokenize(b)
+  if (!ta.size || !tb.size) return 0
+  let common = 0
+  for (const t of ta) if (tb.has(t)) common++
+  return common / (ta.size + tb.size - common)
+}
+function collectEligibleElements(): Element[] {
+  const out: Element[] = []
+  let scanned = 0
+  function visit(root: Document | ShadowRoot, depth: number): boolean {
+    const nodes = root.querySelectorAll('*')
+    for (const el of nodes) {
+      if (++scanned > MAX_DOM_SCAN) return false
+      if (eligible(el)) out.push(el)
+      if (el.shadowRoot && depth < MAX_SHADOW_DEPTH) {
+        if (!visit(el.shadowRoot, depth + 1)) return false
+      }
+    }
+    return true
+  }
+  visit(document, 0)
+  return out
+}
+export function extractCandidates(
+  target: Anchor,
+  max = 12,
+): { domDigest: string; candidates: HealingCandidate[] } {
+  const domDigest = computeDomDigest()
+  if (target.v !== 1 || !['area', 'value', 'list'].includes(target.kind)) {
+    return { domDigest, candidates: [] }
+  }
+  const want = target.semantic
+  const wantLabel = want?.nearbyLabel || target.label || target.title || ''
+  const wantPattern = want?.valuePattern || (target.numeric ? 'INT' : '')
+  const wantUnit = want?.unitHint || ''
+  const wantRole = want?.role || ''
+  const wantAncestors = new Set(want?.ancestorRoles ?? [])
+  const wantBox = want?.normBox && want.normBox.length === 4 ? want.normBox : null
+  const wantRegion = !!target.region || !!target.offset
+  const limit = Math.max(1, Math.min(12, Math.floor(max)))
+
+  const scored: { el: Element; score: number; reason: string }[] = []
+  const elements = collectEligibleElements()
+  for (const el of elements) {
+    if (el === document.body) continue
+    if (kindOf(el, wantRegion) !== target.kind) continue
+    if (target.kind === 'value' && el.children.length > 3) continue
+    const fp = fingerprint(el, { kind: target.kind, label: label(el), title: contextTitle(el) })
+    let score = 0
+    const reasons: string[] = []
+    if (wantLabel) {
+      const sim = Math.max(jaccard(wantLabel, fp.nearbyLabel), wantLabel === fp.nearbyLabel ? 1 : 0)
+      if (sim > 0) {
+        score += sim * 0.38
+        if (sim >= 0.5) reasons.push(`라벨 '${fp.nearbyLabel.slice(0, 24)}' 유사`)
+      }
+    }
+    if (wantUnit && fp.unitHint && wantUnit === fp.unitHint) {
+      score += 0.18
+      reasons.push(`단위 '${fp.unitHint}' 일치`)
+    }
+    if (wantPattern && fp.valuePattern === wantPattern) {
+      score += 0.16
+      reasons.push('값 형식 일치')
+    } else if (
+      target.numeric &&
+      ['INT', 'FLOAT', 'INT_UNIT', 'FLOAT_UNIT', 'PERCENT', 'CURRENCY_KRW', 'CURRENCY_USD'].includes(
+        fp.valuePattern,
+      )
+    ) {
+      score += 0.1
+      reasons.push('숫자 형식')
+    }
+    if (wantRole && fp.role === wantRole) {
+      score += 0.1
+    }
+    if (wantAncestors.size > 0 && fp.ancestorRoles.length > 0) {
+      const hit = fp.ancestorRoles.filter((r) => wantAncestors.has(r)).length
+      score += (hit / wantAncestors.size) * 0.09
+    }
+    if (wantBox) {
+      const dx = wantBox[0]! - fp.normBox[0]!
+      const dy = wantBox[1]! - fp.normBox[1]!
+      const dist = Math.hypot(dx, dy)
+      score += Math.max(0, 1 - dist / 0.6) * 0.09
+    }
+    if (score >= 0.25) {
+      scored.push({ el, score: Math.min(0.99, score), reason: reasons.join(' · ') || '구조 유사' })
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score)
+  const candidates: HealingCandidate[] = []
+  for (const item of scored) {
+    if (candidates.length >= limit) break
+    const proposed = describe(item.el)
+    proposed.autoEligible = locate(proposed) === item.el
+    // Strict invariant: only propose uniquely re-resolvable anchors.
+    if (!proposed.autoEligible || !hasIdentity(proposed)) continue
+    const data = read(item.el, proposed)
+    if (!('reading' in data)) continue
+    candidates.push({
+      candidateIndex: candidates.length,
+      proposedAnchor: proposed,
+      previewReading: data.reading,
+      confidence: Math.round(item.score * 1000) / 1000,
+      reason: cleanCtl(item.reason, 120),
+      source: 'heuristic',
+    })
+  }
+  return { domDigest, candidates }
+}
 export function describe(el: Element, rect?: Rect): Anchor {
   const r = el.getBoundingClientRect()
   const attrs: Record<string, string> = {}
@@ -349,13 +598,15 @@ export function describe(el: Element, rect?: Rect): Anchor {
   const { rowKey, keyColumn, column, headers } = tableData(el)
   const kind = kindOf(el, !!rect)
   const shadowHosts = shadowHostChain(el)
-  return {
+  const anchorLabel = label(el)
+  const anchorTitle = contextTitle(el)
+  const anchor: Anchor = {
     v: 1,
     tag: tags(el),
     path: cssPath(el),
     attrs,
-    label: label(el),
-    title: contextTitle(el),
+    label: anchorLabel,
+    title: anchorTitle,
     parentId: ancestorId(el),
     scope: componentKey(el),
     classes: classHints(el),
@@ -371,6 +622,8 @@ export function describe(el: Element, rect?: Rect): Anchor {
       : null,
     viewport: [innerWidth, innerHeight],
   }
+  anchor.semantic = fingerprint(el, anchor)
+  return anchor
 }
 
 // Keep in sync with Anchor.CanRefresh. Structural hints only narrow a match.
