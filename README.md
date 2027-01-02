@@ -8,7 +8,7 @@
 
 ![체험 페이지의 숫자, 예약 표, 상태, 그래프를 배치한 Windows 관리 화면](docs/site/assets/board.png)
 
-**[Windows 11 x64용 lens v0.3.1 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/lens-v0.3.1-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.3.1/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.3.1)
+**[Windows 11 x64용 lens v0.4.0 다운로드](https://github.com/jihoon22-lee/lens/releases/download/v0.4.0/lens-v0.4.0-win-x64-setup.exe)** · [Chrome/Edge 확장 ZIP](https://github.com/jihoon22-lee/lens/releases/download/v0.4.0/lens-v0.4.0-chrome.zip) · [SHA-256](https://github.com/jihoon22-lee/lens/releases/download/v0.4.0/SHA256SUMS) · [릴리스 노트](https://github.com/jihoon22-lee/lens/releases/tag/v0.4.0)
 
 설치 파일은 코드 서명이 없습니다. 설치 전에 체크섬을 확인하세요. 브라우저 확장은 선택 사항이며 Chrome과 Microsoft Edge를 지원합니다.
 
@@ -26,7 +26,9 @@ Chrome이나 Microsoft Edge에서 바로 고르려면 [선택형 확장](docs/IN
 
 - **숫자와 상태**는 원본 모양과 간결한 보기로 전환할 수 있습니다. 그라데이션 추세선과 최소·최대 범위, 임계 기준선은 물론 최대 90일 **추이 분석(24시간·7일·30일·90일)**과 CSV 내보내기, **복합 조건(AND/OR)** 및 **조용한 알림**을 지원합니다.
 - **표와 목록**은 일반 HTML 표뿐 아니라 ARIA 그리드(`[role=grid]`/`[role=table]`), 정의 목록(`<dl>`), **Open Shadow DOM** 요소까지 지원합니다. 행·열 필터, 새 행·행 삭제 알림과 **특정 행·열 숫자 조건**을 설정하세요.
-- **초경량 JSON · RSS 피드**는 공개 JSON API(JSON Pointer)나 RSS 2.0 / Atom 1.0 피드를 브라우저 프로세스 0개로 빠르게 갱신합니다. 보안상 사설망·로컬 주소는 기본 차단되며 필요할 때만 설정에서 허용할 수 있습니다.
+- **초경량 JSON · RSS 피드 & XHR 자동 승격 · RSSHub**: 공개 JSON API(JSON Pointer)·RSS/Atom 피드를 브라우저 프로세스 0개로 갱신(조건부 `ETag`/`304` 지원)합니다. 웹에서 선택한 값이 공개 GET JSON 응답과 일치하면 1클릭 전환을 제안하며, RSSHub 레시피 템플릿도 안전하게 지원합니다.
+- **자체 치유 시맨틱 앵커 · 수식 위젯 · 90일 이상 탐지**: 마크업 개편 시 규칙/옵트인 루프백 로컬 AI가 후보를 제안하고 **1클릭 승인** 후에만 앵커를 교체합니다. 순수 AST **수식 위젯**, EWMA·계절성 Z-Score 이상 탐지 및 임계치 도달 예측(ETA), 영역 위젯 **90일 시각 타임랩스 스크러버**를 제공합니다.
+- **Ambient Context Hub & 공유 레시피**: 기본 꺼짐 옵트인 읽기 전용 **`Lens.Native.exe --mcp`**, 멀티채널 알림(`ntfy`·Discord/Slack/Telegram·Apprise), 로컬 **Push 센서 API**, 변경 기록 **`ici` 픽셀 정밀 비교**, 인증 정보를 자동 제거하는 **`.lensrecipe.json` (`lens.recipe` v1)**, 읽기 전용 **W3C WebMCP** 어댑터를 지원합니다.
 - **그래프와 직접 자른 부분**은 원본 이미지를 보여 줍니다. 3단계 시각 민감도를 고르고 비율 유지·4방향 크기 조절과 선택적 제목바를 활용할 수 있습니다. 차트에서 숫자를 추측하지 않습니다.
 
 위젯은 **기본 5분마다** 읽은 마지막 결과를 표시하며, 위젯별 **활성 갱신 시간대(요일·시각)**와 **배터리 절약 정책**을 지정할 수 있습니다. 대상을 확정하지 못하면 마지막 정상값을 유지하고 확인을 요청합니다.

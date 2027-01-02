@@ -340,6 +340,57 @@ internal sealed class Renderer : IDisposable
         return results.ToArray();
     }
 
+    public async Task<Refresh> RefreshWebMcp(Widget widget, CancellationToken cancellation = default)
+    {
+        if (disposed || widget.WebMcp == null)
+            return new(widget.Id, null, "WebMCP 설정이 없습니다.", FailureKind: ErrorKind.SchemaChanged);
+        bool acquired = false;
+        bool reusable = false;
+        RenderSurface? surface = null;
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            await capacity.WaitAsync(cancellation);
+            acquired = true;
+            surface = await AcquireSurface(cancellation);
+            running.Add(surface);
+            PeakSurfaces = Math.Max(PeakSurfaces, running.Count);
+            Navigations++;
+            await surface.Navigate(widget.Url, 1200, 800, cancellation);
+            var result = await WebMcpBridge.InvokeReadOnlyAsync(surface.Page, widget.WebMcp, widget.Limit);
+            reusable = !surface.Failed;
+            if (result.Reading == null || !result.Reading.Valid())
+            {
+                diagnostics?.Record("webmcp", result.Kind.ToString());
+                return new(widget.Id, null, result.Error, FailureKind: result.Kind);
+            }
+            if (!Comparison.Compatible(widget, result.Reading))
+                return new(widget.Id, null, "WebMCP 응답 구조가 변경되었습니다.", FailureKind: ErrorKind.SchemaChanged);
+            return new(widget.Id, new Snapshot(result.Reading, [], [], [], DateTimeOffset.UtcNow), "");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return new(widget.Id, null, "", FailureKind: ErrorKind.None);
+        }
+        catch (Exception ex)
+        {
+            var failed = surface?.Failed == true;
+            var kind = failed ? ErrorKind.BrowserFailed : ex is AuthRequiredException ? ErrorKind.AuthRequired : ErrorKind.Network;
+            diagnostics?.Record("webmcp", kind.ToString());
+            return new(widget.Id, null, Error(ex), Transient: kind == ErrorKind.Network, FailureKind: kind);
+        }
+        finally
+        {
+            RecordDuration(clock.ElapsedMilliseconds);
+            try
+            {
+                if (surface != null && running.Remove(surface))
+                    await ReleaseSurface(surface, reusable);
+            }
+            finally { if (acquired) capacity.Release(); }
+        }
+    }
+
     static string Explain(string? error) => error switch
     {
         "loading" => "내용이 아직 로딩 중입니다. 잠시 후 다시 확인하세요.",

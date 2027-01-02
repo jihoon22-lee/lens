@@ -277,7 +277,24 @@ public enum SourceKind
     Json,
     Feed,
     Formula,
-    Push
+    Push,
+    WebMcp
+}
+public sealed record WebMcpSource
+{
+    public string ToolName { get; init; } = "";
+    public string ArgumentsJson { get; init; } = "{}";
+    public string Pointer { get; init; } = "/";
+    public string Fields { get; init; } = "";
+    public bool RequireReadOnlyHint { get; init; } = true;
+
+    public bool Valid() =>
+        RequireReadOnlyHint &&
+        ToolName is { Length: > 0 and <= 128 } &&
+        !WebMcpPolicy.ContainsMutatingVerb(ToolName) &&
+        ArgumentsJson is { Length: >= 2 and <= 1024 } &&
+        Pointer is { Length: <= 512 } && (Pointer.Length == 0 || Pointer.StartsWith('/')) &&
+        Fields is { Length: <= 256 };
 }
 public sealed record FormulaSource
 {
@@ -396,6 +413,7 @@ public sealed record Options
     public string IciExecutablePath { get; init; } = "";
     public NotificationChannelConfig[] NotificationChannels { get; init; } = [];
     public string[] DockedGroups { get; init; } = [];
+    public string[] AttentionSortGroups { get; init; } = [];
     public Dictionary<string, SavedRect>? BoardLayouts { get; init; }
     public LayoutPreset[] Presets { get; init; } = [];
     public bool IsQuiet(TimeOnly now) => Quiet && (QuietFrom < QuietUntil
@@ -487,6 +505,7 @@ public sealed record Widget
     public FeedSource? Feed { get; init; }
     public FormulaSource? Formula { get; init; }
     public PushSourceConfig? Push { get; init; }
+    public WebMcpSource? WebMcp { get; init; }
     public bool ExposeToMcp { get; init; }
     public required Anchor Target { get; init; }
     public int Interval { get; init; } = 5;
@@ -517,6 +536,7 @@ public sealed record Widget
             || (Source == SourceKind.Feed && ((Feed != null && !Feed.Valid()) || Target.Kind != "list"))
             || (Source == SourceKind.Formula && (Formula?.Valid() != true || Target.Kind != "value"))
             || (Source == SourceKind.Push && (Push?.Valid() != true || Target.Kind is not ("value" or "list")))
+            || (Source == SourceKind.WebMcp && (WebMcp?.Valid() != true || Target.Kind is not ("value" or "list")))
             || (Rule.ChannelIds != null && (Rule.ChannelIds.Length > 12 || Rule.ChannelIds.Any(c => c is not { Length: > 0 and <= 32 })))
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }

@@ -35,6 +35,7 @@ internal sealed class Workspace : IDisposable
     readonly Dictionary<Guid, int> targetFailureStreak = [];
     readonly Dictionary<Guid, HealingProposal> healingProposals = [];
     readonly Dictionary<Guid, byte[]> pushTokenHashes = [];
+    readonly HashSet<Guid> activeAnomalies = [];
     readonly PushRateLimiter pushLimiter = new();
     DateTimeOffset lastTick = DateTimeOffset.MinValue;
     public Options Options { get; private set; }
@@ -184,6 +185,20 @@ internal sealed class Workspace : IDisposable
     public bool Paused(Widget w) => w.Paused || Options.PausedGroups.Contains(w.Group);
     public bool Hidden(Widget w) => w.Layout.Hidden || Options.HiddenGroups.Contains(w.Group);
     public bool IsDocked(Widget w) => w.Group.Length > 0 && Options.DockedGroups.Contains(w.Group);
+    public bool IsAttentionSorted(string group) => group.Length > 0 && (Options.AttentionSortGroups?.Contains(group) == true);
+    public bool HasActiveAnomaly(Guid id) => activeAnomalies.Contains(id);
+    public void ToggleAttentionSort(string group)
+    {
+        if (group.Length == 0)
+            return;
+        var current = Options.AttentionSortGroups ?? [];
+        var updated = current.Contains(group)
+            ? current.Where(x => x != group).ToArray()
+            : current.Append(group).ToArray();
+        Configure(Options with { AttentionSortGroups = updated });
+        foreach (var w in widgets.Values.Where(w => w.Group == group).ToArray())
+            Changed?.Invoke(w.Id);
+    }
     public void ToggleGroupDock(string group)
     {
         if (group.Length == 0)
@@ -785,10 +800,66 @@ internal sealed class Workspace : IDisposable
     {
         var due = items.Where(w => !w.DirectOnly && w.Source is not (SourceKind.Formula or SourceKind.Push) && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
         var webDue = due.Where(w => w.Source == SourceKind.Web);
+        var mcpDue = due.Where(w => w.Source == SourceKind.WebMcp);
         var feedDue = due.Where(w => w.Source is SourceKind.Json or SourceKind.Feed);
         return Task.WhenAll(
             Schedule.Batches(webDue).Select(batch => RefreshBatch(batch.ToArray()))
+                .Concat(mcpDue.Select(RefreshWebMcp))
                 .Concat(feedDue.Select(RefreshFeed)));
+    }
+    async Task RefreshWebMcp(Widget w)
+    {
+        using var source = new CancellationTokenSource();
+        var expected = versions.GetValueOrDefault(w.Id);
+        busy.Add(w.Id);
+        pending[w.Id] = source;
+        Changed?.Invoke(w.Id);
+        try
+        {
+            bool Current(Guid id) => !closed && widgets.ContainsKey(id) && expected == versions.GetValueOrDefault(id);
+            var result = await Renderer.RefreshWebMcp(w, source.Token);
+            if (closed || !Current(w.Id) || source.IsCancellationRequested || Find(w.Id) is not { } latest)
+                return;
+            var completed = DateTimeOffset.UtcNow;
+            var state = Last(w.Id);
+            Assessment assessment;
+            if (result.Sample is { } good)
+            {
+                var isAnomaly = CheckAnomaly(latest, good);
+                var observed = Comparison.Observe(latest, state, good, Options, isAnomaly: isAnomaly);
+                assessment = observed with { Observation = observed.Observation with { Attempted = completed } };
+            }
+            else
+            {
+                assessment = new(state with
+                {
+                    Attempted = completed,
+                    Pending = null,
+                    Error = result.Error,
+                    FailureKind = result.FailureKind,
+                    NetworkFailures = result.Transient ? Math.Min(3, state.NetworkFailures + 1) : 0
+                }, null, false);
+            }
+            var updates = new Dictionary<Guid, Assessment> { [w.Id] = assessment };
+            var saved = await Store.SaveReadings(updates, Current);
+            foreach (var id in saved)
+                observations[id] = StripImage(updates[id].Observation);
+            if (saved.Length > 0 && assessment.Notify && Current(w.Id) && Last(w.Id).Last is { } notified)
+                Notify?.Invoke(widgets[w.Id], Comparison.Describe(widgets[w.Id], notified.Reading));
+            if (saved.Length > 0 && assessment.Change != null && Current(w.Id))
+                _ = EvaluateSemanticAlertAsync(widgets[w.Id], assessment.Change, expected);
+            if (saved.Length > 0 && result.Sample != null)
+                await EvaluateFormulaDependents(saved);
+        }
+        catch (Exception) { }
+        finally
+        {
+            pending.Remove(w.Id);
+            busy.Remove(w.Id);
+            if (!closed)
+                Changed?.Invoke(w.Id);
+            PlanNextTick();
+        }
     }
     async Task RefreshFeed(Widget w)
     {
@@ -951,7 +1022,11 @@ internal sealed class Workspace : IDisposable
                     Notify?.Invoke(widgets[id], Comparison.Describe(widgets[id], good.Reading));
             foreach (var id in saved)
                 if (updates[id].Change is { } ch && Current(id))
+                {
+                    if (widgets[id].Target.Kind == "area" && updates[id].Observation.Last is { Preview.Length: > 0 } snap)
+                        Store.SaveTimelapseFrame(id, completed, Snapshot.ComputeHash(snap.Preview), "image/png", snap.Preview);
                     _ = EvaluateSemanticAlertAsync(widgets[id], ch, expected[id]);
+                }
             foreach (var (hw, hres, hversion) in healingTriggers)
                 _ = BuildHealingProposalAsync(hw, hres, hversion);
             if (saved.Length > 0)
@@ -994,7 +1069,12 @@ internal sealed class Workspace : IDisposable
         if (val is not decimal mv)
             return false;
         var prior = Store.QueryMetrics(w.Id, sample.Time.AddDays(-Metrics.RetentionDays), sample.Time);
-        return AnomalyEngine.EvaluateLatest(prior, mv, sample.Time, w.Rule.Sensitivity).Kind != AnomalyKind.None;
+        var detected = AnomalyEngine.EvaluateLatest(prior, mv, sample.Time, w.Rule.Sensitivity).Kind != AnomalyKind.None;
+        if (detected)
+            activeAnomalies.Add(w.Id);
+        else
+            activeAnomalies.Remove(w.Id);
+        return detected;
     }
 
     async Task EvaluateSemanticAlertAsync(Widget w, History change, long expectedVersion)
