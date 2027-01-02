@@ -28,6 +28,7 @@ internal static class SettingsView
         var allowPrivateFeeds = Switch("로컬 · 사설망 JSON/RSS 피드 허용 (사내 서버 · NAS)", options.AllowPrivateFeeds);
         var rssHubBase = new TextBox { Text = options.RssHubBaseUrl }.Named("RSSHub 기본 주소");
         var aiEnabled = Switch("로컬 AI 자체 치유 보조 사용 (옵트인 · 루프백 전용)", options.LocalAi.Enabled);
+        var aiSemanticAlerts = Switch("로컬 AI 시맨틱 알림 · 1줄 변경 요약 허용", options.LocalAi.EnableSemanticAlerts);
         var aiProvider = Choice("로컬 AI 공급자", ["Ollama (127.0.0.1:11434)", "Foundry Local (OpenAI 호환)"], options.LocalAi.Provider == "foundry-local" ? 1 : 0);
         var aiEndpoint = new TextBox { Text = options.LocalAi.Endpoint }.Named("로컬 AI 엔드포인트");
         var aiModel = new TextBox { Text = options.LocalAi.Model }.Named("로컬 AI 모델");
@@ -57,6 +58,7 @@ internal static class SettingsView
             var localAiNext = options.LocalAi with
             {
                 Enabled = aiEnabled.IsChecked == true,
+                EnableSemanticAlerts = aiSemanticAlerts.IsChecked == true,
                 Provider = aiProvider.SelectedIndex == 1 ? "foundry-local" : "ollama",
                 Endpoint = aiEndpoint.Text.Trim(),
                 Model = aiModel.Text.Trim(),
@@ -115,6 +117,7 @@ internal static class SettingsView
                 IsExpanded = options.LocalAi.Enabled,
                 Content = Col(
                     aiEnabled,
+                    aiSemanticAlerts.Marg(top: 6),
                     Field("공급자", aiProvider).Marg(top: 8, bottom: 8),
                     Field("루프백 주소 (127.0.0.1 / ::1 / localhost 전용)", aiEndpoint).Marg(bottom: 8),
                     Line(Field("모델 이름", aiModel).Marg(right: 10, bottom: 0), right: Field("제한 시간 (초)", aiTimeout).Marg(bottom: 0)),

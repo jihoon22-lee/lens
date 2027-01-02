@@ -7,9 +7,10 @@ internal sealed class FeedWizardWindow : Window
 {
     readonly Workspace space;
     readonly ComboBox kindBox, rssHubRecipeBox;
-    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox, rssHubBaseBox;
-    readonly StackPanel jsonOptions, rssHubOptions, rssHubParamPanel;
+    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox, rssHubBaseBox, formulaExprBox, formulaUnitBox;
+    readonly StackPanel jsonOptions, rssHubOptions, rssHubParamPanel, formulaOptions;
     readonly List<(RecipeParam Param, TextBox Box)> rssHubParamBoxes = [];
+    readonly Dictionary<string, Guid> formulaBindings = new(StringComparer.Ordinal);
     readonly Border preview;
     readonly TextBlock statusText;
     readonly Button testBtn, saveBtn;
@@ -17,6 +18,7 @@ internal sealed class FeedWizardWindow : Window
     string testedUrl = "";
     SourceKind testedKind = SourceKind.Json;
     FeedSource? testedFeed;
+    FormulaSource? testedFormula;
 
     public Guid? SavedId { get; private set; }
 
@@ -27,7 +29,7 @@ internal sealed class FeedWizardWindow : Window
         MinWidth = 560;
         MinHeight = 510;
 
-        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)", "RSSHub 레시피 (템플릿)"], 0);
+        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)", "RSSHub 레시피 (템플릿)", "수식 위젯 (다른 위젯 조합)"], 0);
         rssHubRecipeBox = Choice("RSSHub 레시피", RssHubTemplate.BuiltIn.Select(r => r.Title).ToArray(), 0);
         rssHubBaseBox = new TextBox { Text = space.Options.RssHubBaseUrl }.Named("RSSHub 서버 주소");
         rssHubParamPanel = Col();
@@ -50,6 +52,38 @@ internal sealed class FeedWizardWindow : Window
             Field("레시피 템플릿", rssHubRecipeBox),
             rssHubParamPanel);
         rssHubOptions.Visibility = Visibility.Collapsed;
+
+        formulaExprBox = new TextBox { Text = "", MaxLength = 512 }.Named("수식 표현식");
+        formulaUnitBox = new TextBox { Text = "", MaxLength = 16 }.WidthOf(96).Named("수식 표시 단위");
+        var aliasPanel = new WrapPanel();
+        var numericWidgets = space.Widgets
+            .Where(w => w.Target.Kind == "value" || w.Rule.HasCellTarget)
+            .OrderBy(w => w.Name)
+            .Take(16)
+            .ToArray();
+        for (int i = 0; i < numericWidgets.Length; i++)
+        {
+            var alias = "w" + (i + 1);
+            var target = numericWidgets[i];
+            formulaBindings[alias] = target.Id;
+            var chip = Btn($"{alias}: {target.Name}", () =>
+            {
+                formulaExprBox.Text = (formulaExprBox.Text.Length > 0 ? formulaExprBox.Text + " " : "") + $"w(\"{alias}\")";
+                formulaExprBox.Focus();
+            }, "Quiet");
+            chip.MinHeight = 26;
+            chip.Padding = new Thickness(8, 3, 8, 3);
+            chip.FontSize = 11;
+            aliasPanel.Children.Add(chip.Marg(right: 4, bottom: 4));
+        }
+        formulaOptions = Col(
+            Field("사용 가능한 위젯 별칭 (클릭해 삽입)", numericWidgets.Length > 0 ? (UIElement)aliasPanel : Txt("참조할 숫자형 위젯이 없습니다.", 12, "Muted")),
+            Line(Field("수식 (예: round(w(\"w1\") * w(\"w2\"), 0))", formulaExprBox).Marg(right: 10, bottom: 0),
+                right: Field("단위", formulaUnitBox).Marg(bottom: 0)),
+            Txt("허용 연산: + - * / ( ) 비교 · 함수: min, max, avg, sum, abs, round, clamp, delta(\"w1\")", 11, "Muted", wrap: true).Marg(top: 6));
+        formulaOptions.Visibility = Visibility.Collapsed;
+        formulaExprBox.TextChanged += (_, _) => InvalidateTest();
+        formulaUnitBox.TextChanged += (_, _) => InvalidateTest();
 
         void RebuildRecipeParams()
         {
@@ -88,6 +122,7 @@ internal sealed class FeedWizardWindow : Window
         {
             jsonOptions.Visibility = kindBox.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
             rssHubOptions.Visibility = kindBox.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            formulaOptions.Visibility = kindBox.SelectedIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
             if (kindBox.SelectedIndex == 2)
                 RebuildRecipeParams();
             InvalidateTest();
@@ -115,6 +150,7 @@ internal sealed class FeedWizardWindow : Window
             Section("피드 소스",
                 Field("종류", kindBox),
                 rssHubOptions,
+                formulaOptions,
                 Field("주소 (http/https)", urlRow),
                 jsonOptions,
                 policyNote),
@@ -137,16 +173,77 @@ internal sealed class FeedWizardWindow : Window
         Loaded += (_, _) => urlBox.Focus();
     }
 
-    SourceKind SelectedKind => kindBox.SelectedIndex == 0 ? SourceKind.Json : SourceKind.Feed;
+    SourceKind SelectedKind => kindBox.SelectedIndex switch
+    {
+        0 => SourceKind.Json,
+        3 => SourceKind.Formula,
+        _ => SourceKind.Feed
+    };
 
     void InvalidateTest()
     {
         testedReading = null;
+        testedFormula = null;
         saveBtn.IsEnabled = false;
     }
 
     async Task TestFeedAsync()
     {
+        if (kindBox.SelectedIndex == 3)
+        {
+            var expr = formulaExprBox.Text.Trim();
+            if (!Formula.TryValidate(expr, out var aliases, out var fErr))
+            {
+                statusText.Text = fErr;
+                preview.Child = Txt(fErr, 12, "Warning", wrap: true).Marg(12);
+                return;
+            }
+            var usedBindings = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            var evalValues = new Dictionary<string, FormulaBindingValue>(StringComparer.Ordinal);
+            foreach (var alias in aliases)
+            {
+                if (!formulaBindings.TryGetValue(alias, out var wid) || space.Find(wid) is not { } srcW)
+                {
+                    statusText.Text = $"알 수 없는 별칭입니다: {alias}";
+                    return;
+                }
+                usedBindings[alias] = wid;
+                var obs = space.Last(wid);
+                decimal? num = obs.Last == null ? null : srcW.Target.Kind == "value"
+                    ? Comparison.Number(obs.Last.Reading.Text)
+                    : srcW.Rule.HasCellTarget ? Comparison.TargetCellNumber(srcW, obs.Last.Reading) : null;
+                var delta = obs.Trend.Length >= 2 ? obs.Trend[^1] - obs.Trend[^2] : 0m;
+                evalValues[alias] = new FormulaBindingValue(num, delta, num.HasValue && obs.Error.Length == 0);
+            }
+            var eval = Formula.Evaluate(expr, evalValues);
+            if (eval.Value is not decimal result)
+            {
+                statusText.Text = eval.Error;
+                preview.Child = Txt(eval.Error, 12, "Warning", wrap: true).Marg(12);
+                return;
+            }
+            var unit = formulaUnitBox.Text.Trim();
+            var formatted = result.ToString("#,0.####", System.Globalization.CultureInfo.InvariantCulture) + unit;
+            var reading = new Reading
+            {
+                Clip = new Clip(0, 0, 300, 120),
+                Kind = "value",
+                Text = formatted.Length <= 250 ? formatted : formatted[..250],
+                Caption = string.IsNullOrWhiteSpace(nameBox.Text) ? "수식 위젯" : nameBox.Text.Trim()
+            };
+            testedReading = reading;
+            testedUrl = Wire.FormulaUrl;
+            testedKind = SourceKind.Formula;
+            testedFeed = null;
+            testedFormula = new FormulaSource { Expression = expr, Bindings = usedBindings, Unit = unit };
+            if (string.IsNullOrWhiteSpace(nameBox.Text))
+                nameBox.Text = "수식 위젯";
+            var draft = BuildWidget(reading);
+            preview.Child = WidgetBody.Build(draft, new Observation { Last = new Snapshot(reading, [], [], [], DateTimeOffset.UtcNow) }, miniature: true);
+            statusText.Text = $"계산 확인 완료 · 값: {reading.Text}";
+            saveBtn.IsEnabled = true;
+            return;
+        }
         if (kindBox.SelectedIndex == 2)
         {
             var recipe = RssHubTemplate.BuiltIn[Math.Clamp(rssHubRecipeBox.SelectedIndex, 0, RssHubTemplate.BuiltIn.Length - 1)];
@@ -205,7 +302,9 @@ internal sealed class FeedWizardWindow : Window
     Widget BuildWidget(Reading reading)
     {
         _ = int.TryParse(intervalBox.Text, out int interval);
-        var anchor = FeedParser.MakeAnchor(testedKind, reading);
+        var anchor = testedKind == SourceKind.Formula
+            ? new Anchor { Tag = "formula", Kind = "value", AutoEligible = true, Attrs = new() { ["id"] = "formula" } }
+            : FeedParser.MakeAnchor(testedKind, reading);
         var widgetName = string.IsNullOrWhiteSpace(nameBox.Text) ? Host(testedUrl) : nameBox.Text.Trim();
         return new Widget
         {
@@ -214,6 +313,7 @@ internal sealed class FeedWizardWindow : Window
             Url = testedUrl,
             Source = testedKind,
             Feed = testedFeed,
+            Formula = testedFormula,
             Target = anchor,
             Interval = interval is >= 1 and <= 1440 ? interval : 5,
             Compact = true,

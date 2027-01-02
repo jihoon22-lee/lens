@@ -36,7 +36,7 @@ public sealed class Store : IDisposable
         using var cmd = db.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(cmd.ExecuteScalar());
-        if (version > 3)
+        if (version > 4)
         {
             db.Dispose();
             throw new InvalidDataException("새 버전의 lens에서 만든 데이터입니다.");
@@ -54,11 +54,14 @@ public sealed class Store : IDisposable
             CREATE INDEX IF NOT EXISTS widget_history ON history(id,seq DESC);
             CREATE TABLE IF NOT EXISTS metric_buckets (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, day INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, day));
             CREATE TABLE IF NOT EXISTS healing_proposals (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, dom_digest TEXT NOT NULL, status INTEGER NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS widget_deps (derived_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, source_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, PRIMARY KEY(derived_id, source_id));
+            CREATE INDEX IF NOT EXISTS idx_widget_deps_source ON widget_deps(source_id);
+            CREATE TABLE IF NOT EXISTS push_tokens (widget_id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, token_hash BLOB NOT NULL, meta BLOB NOT NULL, last_seen INTEGER);
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
-        if (version is 1 or 2)
-            Write("PRAGMA user_version=3", null);
+        if (version is 1 or 2 or 3)
+            Write("PRAGMA user_version=4", null);
         using var blobs = db.CreateCommand();
         blobs.CommandText = "SELECT id, hash FROM sample_blobs";
         using var reader = blobs.ExecuteReader();
@@ -70,7 +73,7 @@ public sealed class Store : IDisposable
     public bool NeedsUpgrade { get; private set; }
     public void MarkUpgraded()
     {
-        Write("PRAGMA user_version=3", null);
+        Write("PRAGMA user_version=4", null);
         NeedsUpgrade = false;
     }
 
@@ -256,6 +259,74 @@ public sealed class Store : IDisposable
         w.Check();
         Write("INSERT INTO widgets VALUES($id,$data) ON CONFLICT(id) DO UPDATE SET config=excluded.config", tx, w.Id, Encode(w));
     }
+    void SyncWidgetDeps(Widget w, SqliteTransaction tx)
+    {
+        Write("DELETE FROM widget_deps WHERE derived_id=$id", tx, w.Id);
+        if (w.Source != SourceKind.Formula || w.Formula == null)
+            return;
+        foreach (var src in w.Formula.Bindings.Values.Distinct())
+        {
+            if (src == w.Id)
+                continue;
+            using var exists = Command("SELECT 1 FROM widgets WHERE id=$id", tx, src, null);
+            if (exists.ExecuteScalar() == null)
+                continue;
+            using var ins = db.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT OR IGNORE INTO widget_deps VALUES($derived,$source)";
+            ins.Parameters.AddWithValue("$derived", w.Id.ToString("N"));
+            ins.Parameters.AddWithValue("$source", src.ToString("N"));
+            ins.ExecuteNonQuery();
+        }
+    }
+    public Dictionary<Guid, Guid[]> LoadWidgetDeps()
+    {
+        var map = new Dictionary<Guid, List<Guid>>();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT derived_id, source_id FROM widget_deps";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!Guid.TryParseExact(reader.GetString(0), "N", out var d) ||
+                !Guid.TryParseExact(reader.GetString(1), "N", out var s))
+                continue;
+            if (!map.TryGetValue(d, out var list))
+                map[d] = list = [];
+            list.Add(s);
+        }
+        return map.ToDictionary(p => p.Key, p => p.Value.ToArray());
+    }
+    public void UpdateLatestHistorySummary(Guid id, DateTimeOffset changeTime, string summary, bool alerted, DateTimeOffset? alertedAt)
+    {
+        using var tx = db.BeginTransaction();
+        using var cmd = Command("SELECT seq, data FROM history WHERE id=$id ORDER BY seq DESC LIMIT 1", tx, id, null);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            return;
+        var seq = reader.GetInt64(0);
+        var raw = (byte[])reader[1];
+        reader.Close();
+        History latest;
+        try
+        { latest = Decode<History>(raw); }
+        catch (Exception ex) when (BadData(ex)) { return; }
+        if (latest.Time != changeTime)
+            return;
+        var updated = latest with
+        {
+            Summary = string.IsNullOrEmpty(summary) ? latest.Summary : summary,
+            Alert = latest.Alert || alerted,
+            AlertedAt = latest.AlertedAt ?? alertedAt
+        };
+        using var upd = db.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = "UPDATE history SET data=$data WHERE seq=$seq";
+        upd.Parameters.AddWithValue("$data", Encode(updated));
+        upd.Parameters.AddWithValue("$seq", seq);
+        upd.ExecuteNonQuery();
+        tx.Commit();
+        HistoryRevision++;
+    }
     void WriteBlob(SqliteTransaction tx, Guid id, string hash, byte[] data)
     {
         using var cmd = db.CreateCommand();
@@ -318,6 +389,8 @@ public sealed class Store : IDisposable
         using var tx = db.BeginTransaction();
         foreach (var w in list)
             SaveConfig(w, tx);
+        foreach (var w in list)
+            SyncWidgetDeps(w, tx);
         if (options != null)
             WriteOptions(options, tx);
         tx.Commit();
@@ -425,6 +498,7 @@ public sealed class Store : IDisposable
         }
         using var tx = db.BeginTransaction();
         SaveConfig(widget, tx);
+        SyncWidgetDeps(widget, tx);
         if (prepared is { } p)
         {
             Write("INSERT OR REPLACE INTO samples VALUES($id,$data)", tx, widget.Id, p.Sample);
@@ -753,6 +827,8 @@ public sealed class Store : IDisposable
             }
             SaveConfig(w, tx);
         }
+        foreach (var w in safe.Widgets)
+            SyncWidgetDeps(w, tx);
         tx.Commit();
         historyCache = null;
         unreadable.Remove((typeof(Options), "1"));

@@ -11,7 +11,9 @@ internal sealed class EditorWindow : Window
     readonly Snapshot? snapshot;
     readonly bool reset;
     readonly TextBox name, group, minutes, limit, term, secondaryTerm, consecutive, cooldown, activeFrom, activeUntil;
-    readonly TextBox? feedPointer, feedFields;
+    readonly TextBox? feedPointer, feedFields, formulaExpr, formulaUnit;
+    readonly TextBox semanticPrompt, semanticMinConf;
+    readonly CheckBox semanticEnabled, semanticSummarize;
     readonly ComboBox mode, rule, combinator, secondaryRule, sensitivity, cardStyle, accentColor;
     readonly ComboBox? targetRowBox, targetColBox;
     readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled, silentAlert;
@@ -57,6 +59,16 @@ internal sealed class EditorWindow : Window
             feedPointer = new TextBox { Text = draft.Feed?.Pointer ?? "/", MaxLength = 512 }.Named("JSON 경로");
             feedFields = new TextBox { Text = draft.Feed?.Fields ?? "", MaxLength = 256 }.Named("배열 표시 필드");
         }
+        if (draft.Source == SourceKind.Formula)
+        {
+            formulaExpr = new TextBox { Text = draft.Formula?.Expression ?? "", MaxLength = 512 }.Named("수식");
+            formulaUnit = new TextBox { Text = draft.Formula?.Unit ?? "", MaxLength = 16 }.WidthOf(96).Named("표시 단위");
+        }
+        var sem = draft.Rule.Semantic ?? new SemanticAlertConfig();
+        semanticEnabled = Switch("로컬 AI 시맨틱 알림 사용 (옵트인 · 루프백 전용)", sem.Enabled);
+        semanticPrompt = new TextBox { Text = sem.Prompt, MaxLength = 240 }.Named("시맨틱 알림 조건");
+        semanticMinConf = new TextBox { Text = sem.MinConfidence.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), MaxLength = 4 }.WidthOf(76).Named("최소 신뢰도");
+        semanticSummarize = Switch("변경 기록 1줄 한국어 요약 생성", sem.SummarizeChanges);
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Switch("항상 위에 고정", draft.Layout.Top);
         showHeader = Switch("원본 모양에 제목바 표시", draft.Style.ShowHeader);
@@ -101,6 +113,7 @@ internal sealed class EditorWindow : Window
             AlertType.Decrease => "숫자가 내려가면",
             AlertType.DeltaAtLeast => "변화량이 기준 이상이면",
             AlertType.PercentChange => "변화율(%)이 기준 이상이면",
+            AlertType.Anomaly => "이상 징후 감지 (EWMA · 계절성)",
             _ => "알림 끄기"
         };
         AlertType[] AlertsFor(bool cellTargeted) => isArea
@@ -108,7 +121,7 @@ internal sealed class EditorWindow : Window
             : isList && !cellTargeted
                 ? [AlertType.None, AlertType.Change, AlertType.NewRow, AlertType.RowRemoved, AlertType.Appears, AlertType.Disappears]
                 : [AlertType.None, AlertType.Change, AlertType.AtMost, AlertType.AtLeast, AlertType.Increase, AlertType.Decrease,
-                    AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Appears, AlertType.Disappears];
+                    AlertType.DeltaAtLeast, AlertType.PercentChange, AlertType.Anomaly, AlertType.Appears, AlertType.Disappears];
 
         UIElement? cellTargetExpander = null;
         if (isList)
@@ -321,8 +334,25 @@ internal sealed class EditorWindow : Window
             displayItems.Add(Field("JSON Pointer 경로", feedPointer).Marg(top: 10, bottom: 0));
             displayItems.Add(Field("배열 표시 필드 (선택, 쉼표 구분)", feedFields).Marg(top: 8, bottom: 0));
         }
+        if (formulaExpr != null && formulaUnit != null)
+        {
+            displayItems.Add(Line(Field("수식 (예: round(w('a') * w('b'), 0))", formulaExpr).Marg(right: 10, bottom: 0),
+                right: Field("단위", formulaUnit).Marg(bottom: 0)).Marg(top: 10));
+        }
         displayItems.Add(scheduleExpander.Marg(top: 8));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
+        var semanticExpander = new Expander
+        {
+            Header = "로컬 AI 시맨틱 알림  ·  옵트인",
+            IsExpanded = sem.Enabled,
+            Content = Col(
+                semanticEnabled,
+                Field("자연어 조건 (예: 품절이나 무료 배송 변경 시)", semanticPrompt).Marg(top: 8, bottom: 8),
+                Row(Txt("최소 신뢰도 (0.50~1.00)", 12, "Soft", true).Marg(right: 8), semanticMinConf),
+                semanticSummarize.Marg(top: 8),
+                Txt("내용이 실제 변경됐을 때만 루프백 로컬 SLM에 전달합니다. 설정 → 로컬 AI 활성화가 필요합니다.", 11, "Muted", wrap: true).Marg(top: 6)).Marg(top: 6)
+        };
+        semanticExpander.SetResourceReference(ForegroundProperty, "Soft");
         var alertItems = new List<UIElement>();
         if (cellTargetExpander != null)
             alertItems.Add(cellTargetExpander);
@@ -330,6 +360,8 @@ internal sealed class EditorWindow : Window
         alertItems.Add(criteria);
         alertItems.Add(sensitivityField);
         alertItems.Add(advanced);
+        if (!isArea)
+            alertItems.Add(semanticExpander.Marg(top: 8));
         var alertSection = Section("알림 조건", alertItems.ToArray()).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
         manual.IsEnabled = !isFeed && draft.Target.CanRefresh;
@@ -467,11 +499,21 @@ internal sealed class EditorWindow : Window
         var picks = columns.Where(p => p.box.IsChecked == true).Select(p => p.index).ToArray();
         var pickedRow = targetRowBox is { SelectedIndex: > 0 } ? targetRowKeys[targetRowBox.SelectedIndex] : "";
         var pickedCol = targetColBox is { SelectedIndex: > 0 } ? targetColNames[targetColBox.SelectedIndex] : "";
-        var comb = original.Target.Kind == "area" ? AlertCombinator.None : (AlertCombinator)Math.Clamp(combinator.SelectedIndex, 0, 2);
+        var comb = (original.Target.Kind == "area" || SelectedAlert() == AlertType.None) ? AlertCombinator.None : (AlertCombinator)Math.Clamp(combinator.SelectedIndex, 0, 2);
         AlertClause? secClause = comb == AlertCombinator.None
             ? null
             : new AlertClause(secondaryAlerts[Math.Clamp(secondaryRule.SelectedIndex, 0, secondaryAlerts.Length - 1)], secondaryTerm.Text.Trim());
         var priority = silentAlert.IsChecked == true ? AlertPriority.Silent : AlertPriority.Normal;
+        double.TryParse(semanticMinConf.Text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var minConf);
+        var semanticCfg = semanticEnabled.IsChecked == true
+            ? new SemanticAlertConfig
+            {
+                Enabled = true,
+                Prompt = semanticPrompt.Text.Trim(),
+                MinConfidence = minConf,
+                SummarizeChanges = semanticSummarize.IsChecked == true
+            }
+            : null;
         return original with
         {
             Name = name.Text.Trim(),
@@ -483,6 +525,9 @@ internal sealed class EditorWindow : Window
             Feed = feedPointer != null
                 ? new FeedSource { Pointer = feedPointer.Text.Trim(), Fields = feedFields?.Text.Trim() ?? "" }
                 : original.Feed,
+            Formula = formulaExpr != null && original.Formula != null
+                ? original.Formula with { Expression = formulaExpr.Text.Trim(), Unit = formulaUnit?.Text.Trim() ?? "" }
+                : original.Formula,
             RowKeys = rowOptions.Count == 0 ? original.RowKeys : rowOptions.Where(p => p.box.IsChecked == true).Select(p => p.key).ToArray(),
             Layout = original.Layout with
             {
@@ -497,7 +542,7 @@ internal sealed class EditorWindow : Window
                 LockAspect = lockAspect.IsChecked == true
             },
             ManualOnly = original.Source == SourceKind.Web && (!original.Target.CanRefresh || manual.IsChecked == true),
-            Rule = SelectedAlert() == AlertType.None ? new() : new(
+            Rule = SelectedAlert() == AlertType.None && semanticCfg == null ? new() : new(
                 SelectedAlert(),
                 term.Text.Trim(),
                 hits,
@@ -507,7 +552,8 @@ internal sealed class EditorWindow : Window
                 pickedCol,
                 comb,
                 secClause,
-                priority)
+                priority,
+                semanticCfg)
         };
     }
     void Draw()
@@ -534,6 +580,10 @@ internal sealed class EditorWindow : Window
                 throw new InvalidDataException("연속 확인은 1~10회, 재알림 제한은 0~1,440분으로 설정하세요.");
             if ((w.Rule.TargetRowKey.Length > 0) != (w.Rule.TargetColumn.Length > 0))
                 throw new InvalidDataException("특정 셀 감시는 행과 열을 모두 선택해야 합니다.");
+            if (w.Rule.Semantic != null && !w.Rule.Semantic.Valid())
+                throw new InvalidDataException("시맨틱 알림 조건은 240자 이하, 최소 신뢰도는 0.50~1.00 사이로 입력하세요.");
+            if (w.Source == SourceKind.Formula && w.Formula != null && !Formula.TryValidate(w.Formula.Expression, out _, out var formulaErr))
+                throw new InvalidDataException(formulaErr);
             w.Check();
             if (columns.Count > 0 && columns.All(p => p.box.IsChecked != true))
                 throw new InvalidDataException("표시할 열을 하나 이상 고르세요.");
