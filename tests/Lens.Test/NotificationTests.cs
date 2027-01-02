@@ -48,12 +48,16 @@ internal static class NotificationTests
 
             var msg = new NotificationMessage(DefaultWidget.Id, "비밀 잔액", "bank.example.test", "₩9,999,999", "Change", false, Now);
             var (_, redactedBody) = AppriseParser.FormatPayload(cfg, NotificationChannelKind.WebhookDiscord, msg);
-            Check(!redactedBody.Contains("9,999,999"));
-            Check(redactedBody.Contains("비밀 잔액"));
+            using var redactedDoc = System.Text.Json.JsonDocument.Parse(redactedBody);
+            var redactedContent = redactedDoc.RootElement.GetProperty("content").GetString() ?? "";
+            Check(!redactedContent.Contains("9,999,999"));
+            Check(redactedContent.Contains("비밀 잔액"));
 
             var optIn = cfg with { IncludeValueBody = true };
             var (_, fullBody) = AppriseParser.FormatPayload(optIn, NotificationChannelKind.WebhookDiscord, msg);
-            Check(fullBody.Contains("9,999,999"));
+            using var fullDoc = System.Text.Json.JsonDocument.Parse(fullBody);
+            var fullContent = fullDoc.RootElement.GetProperty("content").GetString() ?? "";
+            Check(fullContent.Contains("9,999,999"));
         });
     }
 }
