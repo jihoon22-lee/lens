@@ -7,7 +7,7 @@ namespace Lens.Test;
 
 internal static class McpProtocolTests
 {
-    sealed class FakeMcpView(Guid exposedId, Guid secretId) : IMcpReadView
+    sealed class FakeMcpView(Guid exposedId) : IMcpReadView
     {
         public IReadOnlyList<McpWidgetSummary> ExposedWidgets(string? group = null, bool issuesOnly = false)
         {
@@ -43,7 +43,7 @@ internal static class McpProtocolTests
         {
             var exposedId = Guid.NewGuid();
             var secretId = Guid.NewGuid();
-            var handler = new McpProtocolHandler(new FakeMcpView(exposedId, secretId));
+            var handler = new McpProtocolHandler(new FakeMcpView(exposedId));
 
             // Initialize handshake.
             var init = handler.HandleMessage("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""")!;

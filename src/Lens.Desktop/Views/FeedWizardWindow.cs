@@ -140,7 +140,8 @@ internal sealed class FeedWizardWindow : Window
                 testedKind = SourceKind.Push;
                 testedUrl = Wire.PushUrl;
                 testedReading = new Reading { Clip = new Clip(0, 0, 300, 120), Kind = "value", Text = "대기 중", Caption = "로컬 센서" };
-                saveBtn.IsEnabled = true;
+                if (saveBtn != null)
+                    saveBtn.IsEnabled = true;
                 statusText.Text = "바로 저장할 수 있습니다. 저장 후 전용 토큰이 표시됩니다.";
             }
             else
