@@ -15,6 +15,9 @@ internal sealed class Shell : IDisposable
     readonly Dictionary<string, GroupBoardWindow> boards = new(StringComparer.Ordinal);
     readonly Forms.NotifyIcon? tray;
     readonly Platform.ToastNotifier? toast;
+    readonly Platform.NotificationDispatcher notifier;
+    Platform.McpPipeServer? mcpServer;
+    Platform.PushIngressServer? pushServer;
     readonly HwndSource? receiver;
     readonly ManagerWindow manager;
     readonly InboxImporter inbox;
@@ -34,6 +37,7 @@ internal sealed class Shell : IDisposable
     {
         hidden = !system;
         Space = new Workspace(directory);
+        notifier = new Platform.NotificationDispatcher(Space.Diagnostics);
         inbox = new InboxImporter(this, directory);
         Theme(Space.Options.Theme);
         if (system)
@@ -80,8 +84,47 @@ internal sealed class Shell : IDisposable
         SyncBoards();
         if (!trayOnly || Count == 0)
             Manage();
+        SyncBackgroundServers();
         Space.Start();
         Application.Current.Dispatcher.BeginInvoke(ProcessInbox);
+    }
+
+    sealed class WorkspaceMcpView(Workspace space) : IMcpReadView
+    {
+        public IReadOnlyList<McpWidgetSummary> ExposedWidgets(string? group = null, bool issuesOnly = false) =>
+            space.ExposedMcpWidgets(group, issuesOnly);
+        public McpWidgetLatest? GetLatest(Guid id) => space.GetMcpLatest(id);
+        public McpWidgetTrend? GetTrend(Guid id, string range) => space.GetMcpTrend(id, range);
+        public McpWidgetChanges? GetChanges(Guid id, int limit) => space.GetMcpChanges(id, limit);
+    }
+
+    void SyncBackgroundServers()
+    {
+        if (disposed)
+            return;
+        if (Space.Options.McpEnabled && mcpServer == null)
+            mcpServer = new Platform.McpPipeServer(new WorkspaceMcpView(Space), Space.Diagnostics);
+        else if (!Space.Options.McpEnabled && mcpServer != null)
+        {
+            mcpServer.Dispose();
+            mcpServer = null;
+        }
+
+        if (Space.Options.PushEnabled && pushServer == null)
+        {
+            pushServer = new Platform.PushIngressServer(Space.Options.PushHttpPort, Space.Diagnostics, (wid, token, payload) =>
+            {
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher == null)
+                    return new(false, 503, "shutting down");
+                return dispatcher.Invoke(() => Space.IngestPush(wid, token, payload));
+            });
+        }
+        else if (!Space.Options.PushEnabled && pushServer != null)
+        {
+            pushServer.Dispose();
+            pushServer = null;
+        }
     }
 
     public IEnumerable<nint> Neighbors(Guid except, nint exceptHandle = 0) =>
@@ -364,6 +407,24 @@ internal sealed class Shell : IDisposable
     void AlertUser(Widget widget, string after)
     {
         lastAlert = widget.Id;
+        mcpServer?.NotifyResourceUpdated(widget.Id);
+        if (widget.Rule.ChannelIds is { Length: > 0 } channelIds && Space.Options.NotificationChannels.Length > 0)
+        {
+            var host = McpProtocolHandler.SafeHost(widget.Url, widget.Source);
+            var msg = new NotificationMessage(
+                widget.Id,
+                widget.Name,
+                host,
+                after,
+                widget.Rule.Mode.ToString(),
+                widget.Rule.Priority == AlertPriority.Silent,
+                DateTimeOffset.UtcNow);
+            foreach (var ch in Space.Options.NotificationChannels)
+            {
+                if (ch.Enabled && channelIds.Contains(ch.Id))
+                    notifier.Enqueue(ch, msg);
+            }
+        }
         if (toast != null && toast.Show(widget, after))
             return;
         if (tray == null)
@@ -415,6 +476,7 @@ internal sealed class Shell : IDisposable
         foreach (var win in windows.Values)
             win.Apply(true);
         SyncBoards();
+        SyncBackgroundServers();
         manager.ScheduleRefresh();
     }
 
@@ -441,6 +503,9 @@ internal sealed class Shell : IDisposable
             receiver.Dispose();
         }
         toast?.Dispose();
+        mcpServer?.Dispose();
+        pushServer?.Dispose();
+        notifier.Dispose();
         if (tray != null)
         {
             tray.Visible = false;

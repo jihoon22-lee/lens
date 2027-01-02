@@ -7,8 +7,8 @@ internal sealed class FeedWizardWindow : Window
 {
     readonly Workspace space;
     readonly ComboBox kindBox, rssHubRecipeBox;
-    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox, rssHubBaseBox, formulaExprBox, formulaUnitBox;
-    readonly StackPanel jsonOptions, rssHubOptions, rssHubParamPanel, formulaOptions;
+    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox, rssHubBaseBox, formulaExprBox, formulaUnitBox, pushExpectedBox, pushUnitBox;
+    readonly StackPanel jsonOptions, rssHubOptions, rssHubParamPanel, formulaOptions, pushOptions;
     readonly List<(RecipeParam Param, TextBox Box)> rssHubParamBoxes = [];
     readonly Dictionary<string, Guid> formulaBindings = new(StringComparer.Ordinal);
     readonly Border preview;
@@ -19,6 +19,7 @@ internal sealed class FeedWizardWindow : Window
     SourceKind testedKind = SourceKind.Json;
     FeedSource? testedFeed;
     FormulaSource? testedFormula;
+    PushSourceConfig? testedPush;
 
     public Guid? SavedId { get; private set; }
 
@@ -29,7 +30,7 @@ internal sealed class FeedWizardWindow : Window
         MinWidth = 560;
         MinHeight = 510;
 
-        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)", "RSSHub 레시피 (템플릿)", "수식 위젯 (다른 위젯 조합)"], 0);
+        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)", "RSSHub 레시피 (템플릿)", "수식 위젯 (다른 위젯 조합)", "로컬 Push 센서 (스크립트 · CI)"], 0);
         rssHubRecipeBox = Choice("RSSHub 레시피", RssHubTemplate.BuiltIn.Select(r => r.Title).ToArray(), 0);
         rssHubBaseBox = new TextBox { Text = space.Options.RssHubBaseUrl }.Named("RSSHub 서버 주소");
         rssHubParamPanel = Col();
@@ -85,6 +86,14 @@ internal sealed class FeedWizardWindow : Window
         formulaExprBox.TextChanged += (_, _) => InvalidateTest();
         formulaUnitBox.TextChanged += (_, _) => InvalidateTest();
 
+        pushExpectedBox = new TextBox { Text = "60", MaxLength = 5 }.WidthOf(96).Named("기대 수신 간격");
+        pushUnitBox = new TextBox { Text = "", MaxLength = 16 }.WidthOf(96).Named("표시 단위");
+        pushOptions = Col(
+            Row(Field("신호 대기 허용 간격 (분)", pushExpectedBox).Marg(right: 12, bottom: 0),
+                Field("표시 단위", pushUnitBox).Marg(bottom: 0)),
+            Txt("저장 시 이 위젯 전용 256비트 토큰이 1회 발급됩니다. Named Pipe 또는 루프백 POST /v1/push로 값을 보낼 수 있습니다.", 11, "Muted", wrap: true).Marg(top: 6));
+        pushOptions.Visibility = Visibility.Collapsed;
+
         void RebuildRecipeParams()
         {
             rssHubParamBoxes.Clear();
@@ -123,9 +132,19 @@ internal sealed class FeedWizardWindow : Window
             jsonOptions.Visibility = kindBox.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
             rssHubOptions.Visibility = kindBox.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
             formulaOptions.Visibility = kindBox.SelectedIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
+            pushOptions.Visibility = kindBox.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
             if (kindBox.SelectedIndex == 2)
                 RebuildRecipeParams();
-            InvalidateTest();
+            if (kindBox.SelectedIndex == 4)
+            {
+                testedKind = SourceKind.Push;
+                testedUrl = Wire.PushUrl;
+                testedReading = new Reading { Clip = new Clip(0, 0, 300, 120), Kind = "value", Text = "대기 중", Caption = "로컬 센서" };
+                saveBtn.IsEnabled = true;
+                statusText.Text = "바로 저장할 수 있습니다. 저장 후 전용 토큰이 표시됩니다.";
+            }
+            else
+                InvalidateTest();
         };
         urlBox.TextChanged += (_, _) => InvalidateTest();
         pointerBox.TextChanged += (_, _) => InvalidateTest();
@@ -151,6 +170,7 @@ internal sealed class FeedWizardWindow : Window
                 Field("종류", kindBox),
                 rssHubOptions,
                 formulaOptions,
+                pushOptions,
                 Field("주소 (http/https)", urlRow),
                 jsonOptions,
                 policyNote),
@@ -177,6 +197,7 @@ internal sealed class FeedWizardWindow : Window
     {
         0 => SourceKind.Json,
         3 => SourceKind.Formula,
+        4 => SourceKind.Push,
         _ => SourceKind.Feed
     };
 
@@ -184,6 +205,7 @@ internal sealed class FeedWizardWindow : Window
     {
         testedReading = null;
         testedFormula = null;
+        testedPush = null;
         saveBtn.IsEnabled = false;
     }
 
@@ -302,9 +324,12 @@ internal sealed class FeedWizardWindow : Window
     Widget BuildWidget(Reading reading)
     {
         _ = int.TryParse(intervalBox.Text, out int interval);
-        var anchor = testedKind == SourceKind.Formula
-            ? new Anchor { Tag = "formula", Kind = "value", AutoEligible = true, Attrs = new() { ["id"] = "formula" } }
-            : FeedParser.MakeAnchor(testedKind, reading);
+        var anchor = testedKind switch
+        {
+            SourceKind.Formula => new Anchor { Tag = "formula", Kind = "value", AutoEligible = true, Attrs = new() { ["id"] = "formula" } },
+            SourceKind.Push => new Anchor { Tag = "push", Kind = "value", AutoEligible = true, Attrs = new() { ["id"] = "push" } },
+            _ => FeedParser.MakeAnchor(testedKind, reading)
+        };
         var widgetName = string.IsNullOrWhiteSpace(nameBox.Text) ? Host(testedUrl) : nameBox.Text.Trim();
         return new Widget
         {
@@ -314,6 +339,7 @@ internal sealed class FeedWizardWindow : Window
             Source = testedKind,
             Feed = testedFeed,
             Formula = testedFormula,
+            Push = testedPush,
             Target = anchor,
             Interval = interval is >= 1 and <= 1440 ? interval : 5,
             Compact = true,
@@ -334,10 +360,25 @@ internal sealed class FeedWizardWindow : Window
         {
             if (!int.TryParse(intervalBox.Text, out int interval) || interval is < 1 or > 1440)
                 throw new InvalidDataException("갱신 주기는 1~1,440분 사이 숫자로 입력하세요.");
+            if (testedKind == SourceKind.Push)
+            {
+                _ = int.TryParse(pushExpectedBox.Text, out int expectedMin);
+                testedPush = new PushSourceConfig
+                {
+                    ExpectedEveryMinutes = expectedMin is >= 1 and <= 10_080 ? expectedMin : 60,
+                    RateLimitPerMinute = 6,
+                    Unit = pushUnitBox.Text.Trim()
+                };
+            }
             var widget = BuildWidget(testedReading) with { Interval = interval };
             widget.Check();
             var snap = new Snapshot(testedReading, [], [], [], DateTimeOffset.UtcNow);
-            space.AddOrEdit(widget, snap, reset: true);
+            space.AddOrEdit(widget, testedKind == SourceKind.Push ? null : snap, reset: true);
+            if (testedKind == SourceKind.Push)
+            {
+                var token = space.RotatePushToken(widget);
+                LensDialog.Alert(this, $"Push 위젯을 생성했습니다.\n\n위젯 ID: {widget.Id:N}\n전용 토큰(지금만 표시):\n{token}", warn: false, title: "Push 토큰 발급");
+            }
             SavedId = widget.Id;
             DialogResult = true;
         }

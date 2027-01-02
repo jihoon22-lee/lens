@@ -13,7 +13,8 @@ internal sealed class EditorWindow : Window
     readonly TextBox name, group, minutes, limit, term, secondaryTerm, consecutive, cooldown, activeFrom, activeUntil;
     readonly TextBox? feedPointer, feedFields, formulaExpr, formulaUnit;
     readonly TextBox semanticPrompt, semanticMinConf;
-    readonly CheckBox semanticEnabled, semanticSummarize;
+    readonly CheckBox semanticEnabled, semanticSummarize, exposeToMcp;
+    readonly List<(string Id, CheckBox Box)> channelBoxes = [];
     readonly ComboBox mode, rule, combinator, secondaryRule, sensitivity, cardStyle, accentColor;
     readonly ComboBox? targetRowBox, targetColBox;
     readonly CheckBox manual, top, showHeader, lockAspect, activeEnabled, silentAlert;
@@ -69,6 +70,7 @@ internal sealed class EditorWindow : Window
         semanticPrompt = new TextBox { Text = sem.Prompt, MaxLength = 240 }.Named("시맨틱 알림 조건");
         semanticMinConf = new TextBox { Text = sem.MinConfidence.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), MaxLength = 4 }.WidthOf(76).Named("최소 신뢰도");
         semanticSummarize = Switch("변경 기록 1줄 한국어 요약 생성", sem.SummarizeChanges);
+        exposeToMcp = Switch("MCP(로컬 AI 에이전트)에 읽기 전용으로 노출", draft.ExposeToMcp);
         manual = Toggle("Chrome에서 직접 보낼 때만 갱신", draft.DirectOnly);
         top = Switch("항상 위에 고정", draft.Layout.Top);
         showHeader = Switch("원본 모양에 제목바 표시", draft.Style.ShowHeader);
@@ -340,6 +342,7 @@ internal sealed class EditorWindow : Window
                 right: Field("단위", formulaUnit).Marg(bottom: 0)).Marg(top: 10));
         }
         displayItems.Add(scheduleExpander.Marg(top: 8));
+        displayItems.Add(exposeToMcp.Marg(top: 8));
         var displaySection = Section("표시와 갱신", displayItems.ToArray()).Marg(top: 12);
         var semanticExpander = new Expander
         {
@@ -362,6 +365,19 @@ internal sealed class EditorWindow : Window
         alertItems.Add(advanced);
         if (!isArea)
             alertItems.Add(semanticExpander.Marg(top: 8));
+        var externalChannels = space.Options.NotificationChannels.Where(c => c.Enabled && c.Kind != NotificationChannelKind.WindowsToast).ToArray();
+        if (externalChannels.Length > 0)
+        {
+            var chanWrap = new WrapPanel();
+            var selectedIds = draft.Rule.ChannelIds ?? [];
+            foreach (var ch in externalChannels)
+            {
+                var cb = Toggle(string.IsNullOrWhiteSpace(ch.Name) ? ch.Kind.ToString() : ch.Name, selectedIds.Contains(ch.Id));
+                channelBoxes.Add((ch.Id, cb));
+                chanWrap.Children.Add(cb.Marg(right: 10, bottom: 4));
+            }
+            alertItems.Add(Field("추가 외부 알림 채널 (옵트인)", chanWrap).Marg(top: 10, bottom: 0));
+        }
         var alertSection = Section("알림 조건", alertItems.ToArray()).Marg(top: 12);
         var fields = Col(basicSection, displaySection, alertSection);
         manual.IsEnabled = !isFeed && draft.Target.CanRefresh;
@@ -514,12 +530,14 @@ internal sealed class EditorWindow : Window
                 SummarizeChanges = semanticSummarize.IsChecked == true
             }
             : null;
+        var selectedChannels = channelBoxes.Where(x => x.Box.IsChecked == true).Select(x => x.Id).ToArray();
         return original with
         {
             Name = name.Text.Trim(),
             Group = group.Text.Trim(),
             Interval = interval,
             Limit = n,
+            ExposeToMcp = exposeToMcp.IsChecked == true,
             Columns = picks.Length == columns.Count ? [] : picks,
             Compact = original.Source != SourceKind.Web || mode.SelectedIndex == 1,
             Feed = feedPointer != null
@@ -553,7 +571,8 @@ internal sealed class EditorWindow : Window
                 comb,
                 secClause,
                 priority,
-                semanticCfg)
+                semanticCfg,
+                selectedChannels.Length > 0 ? selectedChannels : null)
         };
     }
     void Draw()

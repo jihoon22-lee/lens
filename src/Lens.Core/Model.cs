@@ -7,6 +7,7 @@ public static class Wire
 {
     public const string Demo = "https://demo.lens.test/index.html";
     public const string FormulaUrl = "https://formula.lens.test/derived";
+    public const string PushUrl = "https://push.lens.test/sensor";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         MaxDepth = 18,
@@ -263,7 +264,8 @@ public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", in
     VisualSensitivity Sensitivity = VisualSensitivity.Normal,
     string TargetRowKey = "", string TargetColumn = "",
     AlertCombinator Combinator = AlertCombinator.None, AlertClause? Secondary = null,
-    AlertPriority Priority = AlertPriority.Normal, SemanticAlertConfig? Semantic = null)
+    AlertPriority Priority = AlertPriority.Normal, SemanticAlertConfig? Semantic = null,
+    string[]? ChannelIds = null)
 {
     [JsonIgnore]
     public bool HasCellTarget => TargetRowKey.Length > 0 && TargetColumn.Length > 0;
@@ -274,7 +276,8 @@ public enum SourceKind
     Web,
     Json,
     Feed,
-    Formula
+    Formula,
+    Push
 }
 public sealed record FormulaSource
 {
@@ -387,6 +390,11 @@ public sealed record Options
     public bool AllowPrivateFeeds { get; init; }
     public string RssHubBaseUrl { get; init; } = "";
     public LocalAiOptions LocalAi { get; init; } = new();
+    public bool McpEnabled { get; init; }
+    public bool PushEnabled { get; init; }
+    public int PushHttpPort { get; init; }
+    public string IciExecutablePath { get; init; } = "";
+    public NotificationChannelConfig[] NotificationChannels { get; init; } = [];
     public string[] DockedGroups { get; init; } = [];
     public Dictionary<string, SavedRect>? BoardLayouts { get; init; }
     public LayoutPreset[] Presets { get; init; } = [];
@@ -478,11 +486,13 @@ public sealed record Widget
     public SourceKind Source { get; init; } = SourceKind.Web;
     public FeedSource? Feed { get; init; }
     public FormulaSource? Formula { get; init; }
+    public PushSourceConfig? Push { get; init; }
+    public bool ExposeToMcp { get; init; }
     public required Anchor Target { get; init; }
     public int Interval { get; init; } = 5;
     public bool ManualOnly { get; init; }
     [JsonIgnore]
-    public bool DirectOnly => Source == SourceKind.Web ? (ManualOnly || !Target.CanRefresh) : Source != SourceKind.Formula && ManualOnly;
+    public bool DirectOnly => Source == SourceKind.Web ? (ManualOnly || !Target.CanRefresh) : Source is not (SourceKind.Formula or SourceKind.Push) && ManualOnly;
     public bool Paused { get; init; }
     public DateTimeOffset? RemovedAt { get; init; }
     public bool Compact { get; init; }
@@ -506,6 +516,8 @@ public sealed record Widget
             || (Source == SourceKind.Json && (Feed?.Valid() != true || Feed.Pointer.Length == 0))
             || (Source == SourceKind.Feed && ((Feed != null && !Feed.Valid()) || Target.Kind != "list"))
             || (Source == SourceKind.Formula && (Formula?.Valid() != true || Target.Kind != "value"))
+            || (Source == SourceKind.Push && (Push?.Valid() != true || Target.Kind is not ("value" or "list")))
+            || (Rule.ChannelIds != null && (Rule.ChannelIds.Length > 12 || Rule.ChannelIds.Any(c => c is not { Length: > 0 and <= 32 })))
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||

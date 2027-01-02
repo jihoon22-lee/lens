@@ -121,13 +121,26 @@ internal sealed class HistoryView
             comparer.Children.Add(Side("이전", entry.Before, entry.BeforePreview, false).Marg(right: 5));
             comparer.Children.Add(Side("변경 후", entry.After, entry.AfterPreview, true).Marg(left: 5));
             var view = Btn("원본 위치 열기", () => shell.OpenSource(widget.Id), "Quiet", "\uE8A7");
-            view.HorizontalAlignment = HorizontalAlignment.Right;
+            var cardActions = Row();
+            if (entry.BeforePreview != null && entry.AfterPreview != null)
+            {
+                var iciFound = Platform.IciLauncher.FindExecutable(space.Options.IciExecutablePath) != null;
+                var iciBtn = Btn("ici로 정밀 비교", () =>
+                {
+                    if (!Platform.IciLauncher.LaunchCompare(entry.BeforePreview, entry.AfterPreview, space.Options.IciExecutablePath, out var err))
+                        Warn(owner, err);
+                }, "Quiet", "\uE8B8", iciFound ? "ici로 픽셀 diff·자동 정렬 비교" : "ici.exe를 찾을 수 없습니다. 설정에서 경로를 지정하세요.");
+                iciBtn.IsEnabled = iciFound;
+                cardActions.Children.Add(iciBtn.Marg(right: 6));
+            }
+            cardActions.Children.Add(view);
+            cardActions.HorizontalAlignment = HorizontalAlignment.Right;
             var info = Col(head);
             if (entry.Summary.Length > 0)
                 info.Children.Add(Txt(entry.Summary, 13, "Accent", true, true).Marg(top: 7));
             if (entry.AlertedAt != null && entry.AlertedAt != entry.Time)
                 info.Children.Add(Txt("연속 확인 알림   " + Workspace.Time(entry.AlertedAt), 12, "Soft").Marg(top: 6));
-            rows.Children.Add(Box(Col(info, comparer.Marg(top: 12, bottom: 4), view), "Card", 16, 12).Marg(0, 0, 10, 12));
+            rows.Children.Add(Box(Col(info, comparer.Marg(top: 12, bottom: 4), cardActions), "Card", 16, 12).Marg(0, 0, 10, 12));
         }
 
         if (history.Length > Limit)
