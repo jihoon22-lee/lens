@@ -6,6 +6,7 @@ namespace Lens.Core;
 public static class Wire
 {
     public const string Demo = "https://demo.lens.test/index.html";
+    public const string FormulaUrl = "https://formula.lens.test/derived";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         MaxDepth = 18,
@@ -232,7 +233,7 @@ public sealed record Snapshot(Reading Reading, byte[] Image, byte[] Fingerprint,
 public enum AlertType
 {
     None, Change, Appears, Disappears, AtMost, AtLeast, NewRow,
-    Increase, Decrease, DeltaAtLeast, PercentChange, RowRemoved
+    Increase, Decrease, DeltaAtLeast, PercentChange, RowRemoved, Anomaly
 }
 public enum VisualSensitivity
 {
@@ -246,12 +247,23 @@ public enum AlertPriority
 {
     Normal, Silent
 }
+public sealed record SemanticAlertConfig
+{
+    public bool Enabled { get; init; }
+    public string Prompt { get; init; } = "";
+    public double MinConfidence { get; init; } = 0.75;
+    public bool SummarizeChanges { get; init; } = true;
+
+    public bool Valid() =>
+        Prompt is { Length: <= 240 } && !Prompt.Any(char.IsControl) &&
+        double.IsFinite(MinConfidence) && MinConfidence is >= 0.5 and <= 1.0;
+}
 public sealed record AlertClause(AlertType Mode = AlertType.None, string Term = "");
 public sealed record Alert(AlertType Mode = AlertType.None, string Term = "", int Consecutive = 1, int CooldownMinutes = 0,
     VisualSensitivity Sensitivity = VisualSensitivity.Normal,
     string TargetRowKey = "", string TargetColumn = "",
     AlertCombinator Combinator = AlertCombinator.None, AlertClause? Secondary = null,
-    AlertPriority Priority = AlertPriority.Normal)
+    AlertPriority Priority = AlertPriority.Normal, SemanticAlertConfig? Semantic = null)
 {
     [JsonIgnore]
     public bool HasCellTarget => TargetRowKey.Length > 0 && TargetColumn.Length > 0;
@@ -261,7 +273,22 @@ public enum SourceKind
 {
     Web,
     Json,
-    Feed
+    Feed,
+    Formula
+}
+public sealed record FormulaSource
+{
+    public string Expression { get; init; } = "";
+    public Dictionary<string, Guid> Bindings { get; init; } = [];
+    public string Unit { get; init; } = "";
+
+    public bool Valid() =>
+        Expression is { Length: > 0 and <= 512 } && !Expression.Any(char.IsControl) &&
+        Bindings is { Count: <= 16 } &&
+        Bindings.All(p => p.Key is { Length: > 0 and <= 32 } &&
+            p.Key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&
+            p.Value != Guid.Empty) &&
+        Unit is { Length: <= 16 } && !Unit.Any(char.IsControl);
 }
 public sealed record FeedSource
 {
@@ -450,11 +477,12 @@ public sealed record Widget
     public required string Url { get; init; }
     public SourceKind Source { get; init; } = SourceKind.Web;
     public FeedSource? Feed { get; init; }
+    public FormulaSource? Formula { get; init; }
     public required Anchor Target { get; init; }
     public int Interval { get; init; } = 5;
     public bool ManualOnly { get; init; }
     [JsonIgnore]
-    public bool DirectOnly => Source == SourceKind.Web ? (ManualOnly || !Target.CanRefresh) : ManualOnly;
+    public bool DirectOnly => Source == SourceKind.Web ? (ManualOnly || !Target.CanRefresh) : Source != SourceKind.Formula && ManualOnly;
     public bool Paused { get; init; }
     public DateTimeOffset? RemovedAt { get; init; }
     public bool Compact { get; init; }
@@ -477,10 +505,12 @@ public sealed record Widget
         if (!Wire.IsWeb(Url) || !Enum.IsDefined(Source) || Target?.Valid() != true || string.IsNullOrWhiteSpace(Name)
             || (Source == SourceKind.Json && (Feed?.Valid() != true || Feed.Pointer.Length == 0))
             || (Source == SourceKind.Feed && ((Feed != null && !Feed.Valid()) || Target.Kind != "list"))
+            || (Source == SourceKind.Formula && (Formula?.Valid() != true || Target.Kind != "value"))
             || Name.Length > 180 || Group is not { Length: <= 60 } || Id == Guid.Empty ||
             Interval is < 1 or > 1440 || Limit is < 1 or > 100 || Columns is not { Length: <= 30 }
             || RowKeys is not { Length: <= 100 } || RowKeys.Any(s => s is not { Length: > 0 and <= 250 }) ||
             Columns.Any(x => x < 0 || x >= 30) || Rule is null || !ValidClause(Rule.Mode, Rule.Term) ||
+            (Rule.Semantic != null && !Rule.Semantic.Valid()) ||
             !Enum.IsDefined(Rule.Sensitivity) || !Enum.IsDefined(Rule.Combinator) || !Enum.IsDefined(Rule.Priority) ||
             Rule.Consecutive is < 1 or > 10 || Rule.CooldownMinutes is < 0 or > 1440 ||
             Rule.TargetRowKey is not { Length: <= 250 } || Rule.TargetColumn is not { Length: <= 250 } ||

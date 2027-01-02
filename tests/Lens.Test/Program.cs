@@ -12,6 +12,9 @@ JsonMatcherTests.Register(suite);
 RssHubTests.Register(suite);
 HealingTests.Register(suite);
 MigrationTests.Register(suite);
+AnomalyTests.Register(suite);
+FormulaTests.Register(suite);
+SemanticAlertTests.Register(suite);
 
 suite.Cases.Add(new XAttribute("tests", suite.Cases.Elements().Count()), new XAttribute("failures", suite.Failures));
 if (args.Length == 1)

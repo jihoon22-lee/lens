@@ -93,7 +93,8 @@ internal sealed class TrendWindow : Window
         Tile($"기간 변화 ({summary.Count}회)", deltaText, summary.Delta == 0 ? "Muted" : "Accent");
 
         var threshold = widget.Rule.Mode is AlertType.AtLeast or AlertType.AtMost ? Comparison.Number(widget.Rule.Term) : null;
-        var chart = BuildChart(Metrics.Downsample(points, 180), WidgetBody.AccentBrush(widget.Style.Accent), threshold);
+        var analytics = AnomalyEngine.Analyze(points, widget.Rule, widget.Rule.Sensitivity);
+        var chart = BuildChart(Metrics.Downsample(points, 180), WidgetBody.AccentBrush(widget.Style.Accent), threshold, analytics);
 
         var startLabel = points[0].Time.LocalDateTime.ToString("MM.dd HH:mm");
         var midLabel = points[points.Count / 2].Time.LocalDateTime.ToString("MM.dd HH:mm");
@@ -114,11 +115,29 @@ internal sealed class TrendWindow : Window
         axis.Children.Add(t1);
         axis.Children.Add(t2);
 
-        var chartCard = Box(Col(chart, axis.Marg(top: 8)), "Card", 16, 12);
+        var insights = Col();
+        if (analytics.LatestAnomaly is { Kind: not AnomalyKind.None } anom)
+        {
+            insights.Children.Add(Box(
+                Row(Badge("이상 징후", warn: true, dot: true).Marg(right: 8), Txt(anom.Explanation, 12, "Ink", true, wrap: true)),
+                "WarnFill", 10, 8, null).Marg(top: 10));
+        }
+        if (analytics.ThresholdEta is { } eta)
+        {
+            var etaMsg = $"추세 예측 ({eta.WindowLabel}): {eta.EstimatedHitUtc.LocalDateTime:MM.dd HH:mm}경 기준({Fmt(eta.TargetThreshold)}) 도달 예상 · R²={eta.RSquared:0.00}";
+            insights.Children.Add(Box(
+                Row(Badge("도달 예측", dot: true).Marg(right: 8), Txt(etaMsg, 12, "Ink", wrap: true)),
+                "Mint", 10, 8, null).Marg(top: 8));
+        }
+
+        var chartStack = Col(chart, axis.Marg(top: 8));
+        if (insights.Children.Count > 0)
+            chartStack.Children.Add(insights);
+        var chartCard = Box(chartStack, "Card", 16, 12);
         body.Children.Add(Line(chartCard, top: tiles.Marg(bottom: 14)));
     }
 
-    static FrameworkElement BuildChart(IReadOnlyList<MetricPoint> points, Brush accent, decimal? threshold)
+    static FrameworkElement BuildChart(IReadOnlyList<MetricPoint> points, Brush accent, decimal? threshold, TrendAnalytics? analytics = null)
     {
         const double chartW = 640;
         const double chartH = 220;
@@ -126,6 +145,11 @@ internal sealed class TrendWindow : Window
         var maxVal = points.Max(p => p.Value);
         var plotMin = (double)(threshold.HasValue ? Math.Min(minVal, threshold.Value) : minVal);
         var plotMax = (double)(threshold.HasValue ? Math.Max(maxVal, threshold.Value) : maxVal);
+        if (analytics != null && analytics.EwmaBandLower.Length > 0)
+        {
+            plotMin = Math.Min(plotMin, (double)analytics.EwmaBandLower.Min(p => p.Value));
+            plotMax = Math.Max(plotMax, (double)analytics.EwmaBandUpper.Max(p => p.Value));
+        }
         double MapY(double v) => plotMax == plotMin ? chartH / 2 : chartH - 12 - (v - plotMin) / (plotMax - plotMin) * (chartH - 24);
 
         var canvas = new Canvas { Width = chartW, Height = chartH, ClipToBounds = true };
@@ -161,15 +185,30 @@ internal sealed class TrendWindow : Window
 
         var startTick = points[0].Time.ToUnixTimeSeconds();
         var rawSpan = points[^1].Time.ToUnixTimeSeconds() - startTick;
+        double MapX(DateTimeOffset time, int fallbackIdx) =>
+            points.Count == 1 ? chartW / 2 :
+            rawSpan > 0 ? Math.Clamp((time.ToUnixTimeSeconds() - startTick) / (double)rawSpan * chartW, 0, chartW) :
+            fallbackIdx / (double)(points.Count - 1) * chartW;
+
+        if (analytics != null && analytics.EwmaBandUpper.Length >= 2 && analytics.EwmaBandLower.Length == analytics.EwmaBandUpper.Length)
+        {
+            var band = new Shapes.Polygon
+            {
+                StrokeThickness = 0,
+                Fill = new SolidColorBrush(Color.FromArgb(24, accentColor.R, accentColor.G, accentColor.B))
+            };
+            for (int i = 0; i < analytics.EwmaBandUpper.Length; i++)
+                band.Points.Add(new Point(MapX(analytics.EwmaBandUpper[i].Time, i), MapY((double)analytics.EwmaBandUpper[i].Value)));
+            for (int i = analytics.EwmaBandLower.Length - 1; i >= 0; i--)
+                band.Points.Add(new Point(MapX(analytics.EwmaBandLower[i].Time, i), MapY((double)analytics.EwmaBandLower[i].Value)));
+            canvas.Children.Add(band);
+        }
+
         area.Points.Add(new Point(0, chartH));
         Point lastPt = new(0, chartH / 2);
         for (int i = 0; i < points.Count; i++)
         {
-            double x = points.Count == 1
-                ? chartW / 2
-                : rawSpan > 0
-                    ? (points[i].Time.ToUnixTimeSeconds() - startTick) / (double)rawSpan * chartW
-                    : i / (double)(points.Count - 1) * chartW;
+            double x = MapX(points[i].Time, i);
             var pt = new Point(x, MapY((double)points[i].Value));
             line.Points.Add(pt);
             area.Points.Add(pt);
@@ -195,6 +234,25 @@ internal sealed class TrendWindow : Window
         }
 
         canvas.Children.Add(line);
+        if (analytics != null && analytics.Anomalies.Length > 0)
+        {
+            foreach (var anom in analytics.Anomalies.TakeLast(12))
+            {
+                var ax = MapX(anom.Time, 0);
+                var ay = MapY((double)anom.Value);
+                var marker = new Shapes.Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = B("Warning"),
+                    Stroke = B("Card"),
+                    StrokeThickness = 1.5
+                };
+                Canvas.SetLeft(marker, Math.Clamp(ax - 4, 0, chartW - 8));
+                Canvas.SetTop(marker, Math.Clamp(ay - 4, 0, chartH - 8));
+                canvas.Children.Add(marker);
+            }
+        }
         var dot = new Shapes.Ellipse { Width = 8, Height = 8, Fill = accent };
         Canvas.SetLeft(dot, Math.Clamp(lastPt.X - 4, 0, chartW - 8));
         Canvas.SetTop(dot, Math.Clamp(lastPt.Y - 4, 0, chartH - 8));

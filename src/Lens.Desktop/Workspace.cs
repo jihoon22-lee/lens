@@ -216,7 +216,7 @@ internal sealed class Workspace : IDisposable
     }
     public bool BatteryPaused => Options.Battery == BatteryPolicy.PauseOnBattery && IsOnBattery();
     int IntervalScale => Options.Battery == BatteryPolicy.SlowOnBattery && IsOnBattery() ? 2 : 1;
-    bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
+    bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && w.Source != SourceKind.Formula && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
     public void OnPowerStatusChanged()
     {
         if (closed)
@@ -381,6 +381,8 @@ internal sealed class Workspace : IDisposable
     {
         if (trash.ContainsKey(w.Id))
             throw new InvalidDataException("휴지통에서 위젯을 먼저 복원하세요.");
+        if (w.Source == SourceKind.Formula && !Formula.CheckCycles(widgets.Values, w, out var cycleError))
+            throw new InvalidDataException(cycleError);
         var old = Last(w.Id);
         // A user editing a rule never receives an alert just for saving.
         if (initial == null)
@@ -389,6 +391,8 @@ internal sealed class Workspace : IDisposable
                 w = w with { Target = saved.Target, ManualOnly = true };
             var changedRule = Find(w.Id)?.Rule != w.Rule;
             Set(w, old.Last != null && (changedRule || Paused(w)) ? old with { Pending = null, LastAlert = changedRule ? null : old.LastAlert } : null);
+            if (w.Source == SourceKind.Formula)
+                _ = EvaluateFormulaDependents([w.Id], includeSelf: true);
             return;
         }
         var result = Comparison.Observe(w, old, initial, Options, reset);
@@ -402,6 +406,7 @@ internal sealed class Workspace : IDisposable
         Set(w, result.Observation, result.Change, confirmSince: result.ConfirmSince, metricValue: result.MetricValue);
         if (result.Notify)
             Notify?.Invoke(w, Comparison.Describe(w, initial.Reading));
+        _ = EvaluateFormulaDependents([w.Id]);
     }
     public void Layout(Guid id, Position position)
     {
@@ -626,9 +631,9 @@ internal sealed class Workspace : IDisposable
     public Task RefreshVisible() => Refresh(widgets.Values.Where(CanSchedule));
     Task Refresh(IEnumerable<Widget> items)
     {
-        var due = items.Where(w => !w.DirectOnly && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
+        var due = items.Where(w => !w.DirectOnly && w.Source != SourceKind.Formula && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
         var webDue = due.Where(w => w.Source == SourceKind.Web);
-        var feedDue = due.Where(w => w.Source != SourceKind.Web);
+        var feedDue = due.Where(w => w.Source is SourceKind.Json or SourceKind.Feed);
         return Task.WhenAll(
             Schedule.Batches(webDue).Select(batch => RefreshBatch(batch.ToArray()))
                 .Concat(feedDue.Select(RefreshFeed)));
@@ -661,7 +666,8 @@ internal sealed class Workspace : IDisposable
             }
             else if (result.Sample is { } good)
             {
-                var observed = Comparison.Observe(latest, state, good, Options);
+                var isAnomaly = CheckAnomaly(latest, good);
+                var observed = Comparison.Observe(latest, state, good, Options, isAnomaly: isAnomaly);
                 assessment = observed with { Observation = observed.Observation with { Attempted = completed } };
             }
             else
@@ -681,6 +687,10 @@ internal sealed class Workspace : IDisposable
                 observations[id] = StripImage(updates[id].Observation);
             if (saved.Length > 0 && assessment.Notify && Current(w.Id) && Last(w.Id).Last is { } notified)
                 Notify?.Invoke(widgets[w.Id], Comparison.Describe(widgets[w.Id], notified.Reading));
+            if (saved.Length > 0 && assessment.Change != null && Current(w.Id))
+                _ = EvaluateSemanticAlertAsync(widgets[w.Id], assessment.Change, expected);
+            if (saved.Length > 0 && result.Sample != null)
+                await EvaluateFormulaDependents(saved);
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
@@ -739,7 +749,8 @@ internal sealed class Workspace : IDisposable
                     targetFailureStreak.Remove(id);
                     if (healingProposals.Remove(id))
                         Store.DeleteHealingProposal(id);
-                    var update = Comparison.Observe(w, state, good, Options);
+                    var isAnomaly = CheckAnomaly(w, good);
+                    var update = Comparison.Observe(w, state, good, Options, isAnomaly: isAnomaly);
                     updates[id] = update with { Observation = update.Observation with { Attempted = completed } };
                 }
                 else
@@ -786,8 +797,13 @@ internal sealed class Workspace : IDisposable
             foreach (var id in saved)
                 if (updates[id].Notify && Current(id) && Last(id).Last is { } good)
                     Notify?.Invoke(widgets[id], Comparison.Describe(widgets[id], good.Reading));
+            foreach (var id in saved)
+                if (updates[id].Change is { } ch && Current(id))
+                    _ = EvaluateSemanticAlertAsync(widgets[id], ch, expected[id]);
             foreach (var (hw, hres, hversion) in healingTriggers)
                 _ = BuildHealingProposalAsync(hw, hres, hversion);
+            if (saved.Length > 0)
+                await EvaluateFormulaDependents(saved.Where(id => updates[id].Observation.Error.Length == 0).ToArray());
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
@@ -816,6 +832,158 @@ internal sealed class Workspace : IDisposable
             PlanNextTick();
         }
     }
+    bool CheckAnomaly(Widget w, Snapshot sample)
+    {
+        if (w.Rule.Mode != AlertType.Anomaly && w.Rule.Secondary?.Mode != AlertType.Anomaly)
+            return false;
+        decimal? val = sample.Reading.Kind == "value"
+            ? Comparison.Number(sample.Reading.Text)
+            : w.Rule.HasCellTarget ? Comparison.TargetCellNumber(w, sample.Reading) : null;
+        if (val is not decimal mv)
+            return false;
+        var prior = Store.QueryMetrics(w.Id, sample.Time.AddDays(-Metrics.RetentionDays), sample.Time);
+        return AnomalyEngine.EvaluateLatest(prior, mv, sample.Time, w.Rule.Sensitivity).Kind != AnomalyKind.None;
+    }
+
+    async Task EvaluateSemanticAlertAsync(Widget w, History change, long expectedVersion)
+    {
+        var sem = w.Rule.Semantic;
+        if (closed || sem is not { Enabled: true } || !Options.LocalAi.Enabled || !Options.LocalAi.EnableSemanticAlerts)
+            return;
+        if (string.IsNullOrWhiteSpace(Options.LocalAi.Model) || string.IsNullOrWhiteSpace(sem.Prompt))
+            return;
+        if (change.Before == change.After)
+            return;
+        try
+        {
+            var eval = await localLlm.EvaluateSemanticChangeAsync(Options.LocalAi, sem, change.Before, change.After);
+            if (eval == null || closed || !widgets.ContainsKey(w.Id) || versions.GetValueOrDefault(w.Id) != expectedVersion)
+                return;
+            var obs = Last(w.Id);
+            var blocked = Options.IsQuiet(TimeOnly.FromDateTime(DateTime.Now)) ||
+                (obs.MutedUntil is { } m && DateTimeOffset.UtcNow < m) ||
+                (obs.LastAlert is { } la && DateTimeOffset.UtcNow - la < TimeSpan.FromMinutes(w.Rule.CooldownMinutes));
+            var shouldNotify = eval.Matched && !blocked && !change.Alert;
+            DateTimeOffset? alertedAt = shouldNotify ? DateTimeOffset.UtcNow : null;
+            if (eval.Summary.Length > 0 || shouldNotify)
+                Store.UpdateLatestHistorySummary(w.Id, change.Time, eval.Summary, shouldNotify, alertedAt);
+            if (shouldNotify)
+            {
+                var updatedObs = obs with { LastAlert = alertedAt };
+                Store.Save(w, updatedObs);
+                observations[w.Id] = StripImage(updatedObs);
+                Notify?.Invoke(w, eval.Summary.Length > 0 ? eval.Summary : change.After);
+                Diagnostics.Record("semantic", "alert_matched");
+            }
+            Changed?.Invoke(w.Id);
+        }
+        catch (Exception) { }
+    }
+
+    async Task EvaluateFormulaDependents(IReadOnlyCollection<Guid> changedIds, bool includeSelf = false)
+    {
+        if (closed || changedIds.Count == 0)
+            return;
+        var ordered = Formula.TopologicalDependents(widgets.Values, changedIds).ToList();
+        if (includeSelf)
+        {
+            foreach (var id in changedIds)
+                if (Find(id) is { Source: SourceKind.Formula } self && ordered.All(x => x.Id != id))
+                    ordered.Insert(0, self);
+        }
+        if (ordered.Count == 0)
+            return;
+
+        foreach (var fw in ordered)
+        {
+            if (closed || !widgets.ContainsKey(fw.Id) || fw.Formula == null || Paused(fw))
+                continue;
+            var bindingVals = new Dictionary<string, FormulaBindingValue>(StringComparer.Ordinal);
+            bool anyUnavailable = false;
+            foreach (var (alias, srcId) in fw.Formula.Bindings)
+            {
+                if (Find(srcId) is not { } srcWidget)
+                {
+                    anyUnavailable = true;
+                    break;
+                }
+                var srcObs = Last(srcId);
+                if (srcObs.Last == null || srcObs.Error.Length > 0)
+                {
+                    anyUnavailable = true;
+                    break;
+                }
+                decimal? num = srcWidget.Target.Kind == "value"
+                    ? Comparison.Number(srcObs.Last.Reading.Text)
+                    : srcWidget.Rule.HasCellTarget ? Comparison.TargetCellNumber(srcWidget, srcObs.Last.Reading) : null;
+                if (num is not decimal v)
+                {
+                    anyUnavailable = true;
+                    break;
+                }
+                var delta = srcObs.Trend.Length >= 2 ? srcObs.Trend[^1] - srcObs.Trend[^2] : 0m;
+                bindingVals[alias] = new FormulaBindingValue(v, delta, true);
+            }
+
+            var prev = Last(fw.Id);
+            var now = DateTimeOffset.UtcNow;
+            if (anyUnavailable)
+            {
+                var errObs = prev with
+                {
+                    Attempted = now,
+                    Pending = null,
+                    Error = "참조 위젯 확인 필요",
+                    FailureKind = ErrorKind.TargetMissing
+                };
+                Store.Save(fw, errObs);
+                observations[fw.Id] = StripImage(errObs);
+                Changed?.Invoke(fw.Id);
+                continue;
+            }
+
+            var eval = Formula.Evaluate(fw.Formula.Expression, bindingVals);
+            if (eval.Value is not decimal result)
+            {
+                var errObs = prev with
+                {
+                    Attempted = now,
+                    Pending = null,
+                    Error = eval.Error,
+                    FailureKind = eval.Kind
+                };
+                Store.Save(fw, errObs);
+                observations[fw.Id] = StripImage(errObs);
+                Changed?.Invoke(fw.Id);
+                continue;
+            }
+
+            var formatted = result.ToString("#,0.####", System.Globalization.CultureInfo.InvariantCulture) +
+                (fw.Formula.Unit.Length > 0 ? fw.Formula.Unit : "");
+            var reading = new Reading
+            {
+                Clip = new Clip(0, 0, 300, 120),
+                Kind = "value",
+                Text = formatted.Length <= 250 ? formatted : formatted[..250],
+                Caption = fw.Name.Length <= 120 ? fw.Name : fw.Name[..120]
+            };
+            var snap = new Snapshot(reading, [], [], [], now);
+            var isAnomaly = CheckAnomaly(fw, snap);
+            var assessment = Comparison.Observe(fw, prev, snap, Options, isAnomaly: isAnomaly);
+            var updates = new Dictionary<Guid, Assessment> { [fw.Id] = assessment };
+            var saved = await Store.SaveReadings(updates, id => !closed && widgets.ContainsKey(id));
+            if (saved.Length > 0)
+            {
+                observations[fw.Id] = StripImage(assessment.Observation);
+                Changed?.Invoke(fw.Id);
+                if (assessment.Notify)
+                    Notify?.Invoke(fw, Comparison.Describe(fw, reading));
+                if (assessment.Change is { } ch)
+                    _ = EvaluateSemanticAlertAsync(fw, ch, versions.GetValueOrDefault(fw.Id));
+            }
+        }
+    }
+
     async Task BuildHealingProposalAsync(Widget w, Refresh result, long expectedVersion)
     {
         var raw = result.Candidates;

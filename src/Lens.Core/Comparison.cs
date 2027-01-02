@@ -110,9 +110,10 @@ public static partial class Comparison
                 different++;
         return different > old.Length / divisor;
     }
-    static bool MatchesClause(AlertType mode, string term, string before, string after, bool added, bool removed) => mode switch
+    static bool MatchesClause(AlertType mode, string term, string before, string after, bool added, bool removed, bool isAnomaly = false) => mode switch
     {
         AlertType.Change => before != after,
+        AlertType.Anomaly => isAnomaly,
         AlertType.NewRow => added,
         AlertType.RowRemoved => removed,
         AlertType.Appears => !before.Contains(term, StringComparison.OrdinalIgnoreCase) && after.Contains(term, StringComparison.OrdinalIgnoreCase),
@@ -126,7 +127,7 @@ public static partial class Comparison
         _ => false
     };
 
-    static bool Matches(Alert rule, string before, string after, bool added, bool removed, string? cellBefore, string? cellAfter)
+    static bool Matches(Alert rule, string before, string after, bool added, bool removed, string? cellBefore, string? cellAfter, bool isAnomaly = false)
     {
         if (rule.HasCellTarget && (cellBefore == null || cellAfter == null))
             return false;
@@ -134,16 +135,16 @@ public static partial class Comparison
         var evalAfter = rule.HasCellTarget ? cellAfter! : after;
         var primary = rule.Mode == AlertType.Change && !rule.HasCellTarget
             ? true
-            : MatchesClause(rule.Mode, rule.Term, evalBefore, evalAfter, added, removed);
+            : MatchesClause(rule.Mode, rule.Term, evalBefore, evalAfter, added, removed, isAnomaly);
         if (rule.Combinator == AlertCombinator.None || rule.Secondary is not { Mode: not AlertType.None } sec)
             return primary;
         var secondary = sec.Mode == AlertType.Change && !rule.HasCellTarget
             ? true
-            : MatchesClause(sec.Mode, sec.Term, evalBefore, evalAfter, added, removed);
+            : MatchesClause(sec.Mode, sec.Term, evalBefore, evalAfter, added, removed, isAnomaly);
         return rule.Combinator == AlertCombinator.And ? primary && secondary : primary || secondary;
     }
 
-    public static Assessment Observe(Widget w, Observation previous, Snapshot sample, Options options, bool reset = false)
+    public static Assessment Observe(Widget w, Observation previous, Snapshot sample, Options options, bool reset = false, bool isAnomaly = false)
     {
         var last = reset ? null : previous.Last;
         var newText = Describe(w, sample.Reading);
@@ -204,7 +205,7 @@ public static partial class Comparison
         if (last != null && !blocked && rule.Mode != AlertType.None)
         {
             if (previous.Error.Length == 0 && previous.Pending is { } active && active.Rule == rule &&
-                StillMatches(active, w, sample.Reading, newText, cellAfter, changed))
+                StillMatches(active, w, sample.Reading, newText, cellAfter, changed, isAnomaly))
                 pending = active with
                 {
                     Hits = active.Hits + 1,
@@ -215,7 +216,7 @@ public static partial class Comparison
                         _ => []
                     }
                 };
-            else if (changed && Matches(rule, oldText, newText, added.Length > 0, removedKeys.Length > 0, cellBefore, cellAfter))
+            else if (changed && Matches(rule, oldText, newText, added.Length > 0, removedKeys.Length > 0, cellBefore, cellAfter, isAnomaly))
                 pending = new(rule, 1, sample.Time, rule.Mode switch
                 {
                     AlertType.NewRow => added,
@@ -235,9 +236,10 @@ public static partial class Comparison
         return new(now, change, notify, null, metricValue);
     }
 
-    static bool StillMatchesClause(AlertType mode, string term, AlertProgress active, Widget w, Reading reading, string evalText, bool changed) => mode switch
+    static bool StillMatchesClause(AlertType mode, string term, AlertProgress active, Widget w, Reading reading, string evalText, bool changed, bool isAnomaly = false) => mode switch
     {
         AlertType.Change or AlertType.Increase or AlertType.Decrease or AlertType.DeltaAtLeast or AlertType.PercentChange => !changed,
+        AlertType.Anomaly => isAnomaly,
         AlertType.NewRow => Project(w, reading).Any(row => active.NewKeys.Contains(row.Id)),
         AlertType.RowRemoved => active.NewKeys.Any(key => Project(w, reading).All(row => row.Id != key)),
         AlertType.Appears => evalText.Contains(term, StringComparison.OrdinalIgnoreCase),
@@ -247,15 +249,15 @@ public static partial class Comparison
         _ => false
     };
 
-    static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, string? cellText, bool changed)
+    static bool StillMatches(AlertProgress active, Widget w, Reading reading, string text, string? cellText, bool changed, bool isAnomaly = false)
     {
         if (w.Rule.HasCellTarget && cellText == null)
             return false;
         var evalText = w.Rule.HasCellTarget ? cellText! : text;
-        var primary = StillMatchesClause(w.Rule.Mode, w.Rule.Term, active, w, reading, evalText, changed);
+        var primary = StillMatchesClause(w.Rule.Mode, w.Rule.Term, active, w, reading, evalText, changed, isAnomaly);
         if (w.Rule.Combinator == AlertCombinator.None || w.Rule.Secondary is not { Mode: not AlertType.None } sec)
             return primary;
-        var secondary = StillMatchesClause(sec.Mode, sec.Term, active, w, reading, evalText, changed);
+        var secondary = StillMatchesClause(sec.Mode, sec.Term, active, w, reading, evalText, changed, isAnomaly);
         return w.Rule.Combinator == AlertCombinator.And ? primary && secondary : primary || secondary;
     }
     static string Difference(Widget w, Reading before, Reading after)
@@ -302,7 +304,7 @@ public static class Schedule
     public static DateTimeOffset? Next(Widget w, Observation obs) => Next(w, obs, 1, null, null);
     public static DateTimeOffset? Next(Widget w, Observation obs, int intervalMultiplier, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
     {
-        if (w.Paused || w.DirectOnly)
+        if (w.Paused || w.DirectOnly || w.Source == SourceKind.Formula)
             return null;
         var scale = Math.Clamp(intervalMultiplier, 1, 4);
         var minutes = Math.Min(1440, w.Interval * scale * (1 << Math.Clamp(obs.NetworkFailures, 0, 3)));
