@@ -12,6 +12,8 @@ import {
   hasPasswordField,
   deepElementFromPoint,
   composedParent,
+  extractCandidates,
+  fingerprint,
 } from './anchor'
 
 type Close = (r: Result | { error: string }) => void
@@ -341,7 +343,7 @@ function take() {
   if (r && 'reading' in r && !stillSelected()) return { error: 'changed' }
   return r
 }
-export const picker = { begin, take, resolve, cancel: () => stop?.() }
+export const picker = { begin, take, resolve, extractCandidates, fingerprint, cancel: () => stop?.() }
 const styles = [
   '*{box-sizing:border-box} [hidden]{display:none!important}',
   '.box{position:fixed;outline:2px solid #00d2b0;box-shadow:0 0 0 99999px #0716236e,0 0 0 4px #00d2b038;background:#0cfacd1f;border-radius:4px;pointer-events:none;transition:left 60ms ease-out,top 60ms ease-out,width 60ms ease-out,height 60ms ease-out}',

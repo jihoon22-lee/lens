@@ -1,0 +1,104 @@
+using Lens.Core;
+using Microsoft.Data.Sqlite;
+using static Lens.Test.Fixtures;
+using static Lens.Test.Suite;
+
+namespace Lens.Test;
+
+internal static class MigrationTests
+{
+    public static void Register(Suite suite)
+    {
+        suite.Run("SQLite v2 database migrates losslessly to v3 with healing_proposals", () =>
+        {
+            var folder = Directory.CreateTempSubdirectory("lens-v2-v3-");
+            try
+            {
+                var path = Path.Combine(folder.FullName, "board.sqlite");
+                var id = DefaultWidget.Id;
+                using (var sql = new SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    sql.Open();
+                    using var cmd = sql.CreateCommand();
+                    cmd.CommandText = """
+                        PRAGMA user_version=2;
+                        CREATE TABLE widgets (id TEXT PRIMARY KEY, config BLOB NOT NULL);
+                        CREATE TABLE samples (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, data BLOB NOT NULL);
+                        CREATE TABLE sample_blobs (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, hash TEXT NOT NULL, data BLOB NOT NULL);
+                        CREATE TABLE history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
+                        CREATE INDEX widget_history ON history(id,seq DESC);
+                        CREATE TABLE metric_buckets (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, day INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, day));
+                        CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
+                        """;
+                    cmd.ExecuteNonQuery();
+                    var wJson = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(DefaultWidget, Wire.Json);
+                    using var ins = sql.CreateCommand();
+                    ins.CommandText = "INSERT INTO widgets VALUES($id,$data)";
+                    ins.Parameters.AddWithValue("$id", id.ToString("N"));
+                    ins.Parameters.AddWithValue("$data", wJson);
+                    ins.ExecuteNonQuery();
+                }
+
+                using (var store = new Store(path, new TestProtection()))
+                {
+                    Equal(id, store.Widgets().Single().Id);
+                    var candAnchor = new Anchor { Tag = "span", Label = "남은 좌석" };
+                    var reading = new Reading { Clip = new(0, 0, 100, 40), Kind = "value", Text = "9석" };
+                    var proposal = new HealingProposal(
+                        id,
+                        Now,
+                        DefaultWidget.Url,
+                        "deadbeef01234567",
+                        [new HealingCandidate(0, candAnchor, reading, 0.85, "라벨 일치", "heuristic")],
+                        null,
+                        null,
+                        "missing");
+                    store.SaveHealingProposal(proposal);
+                    Check(store.LoadHealingProposal(id) != null);
+                    Equal(1, store.LoadHealingProposals().Count);
+
+                    store.MarkHealingRejected(id, "deadbeef01234567");
+                    Check(store.IsHealingRejected(id, "deadbeef01234567"));
+                    Check(!store.IsHealingRejected(id, "otherdigest00000"));
+                    Check(store.LoadHealingProposal(id) == null);
+                    Equal(0, store.LoadHealingProposals().Count);
+
+                    // Save again then verify ON DELETE CASCADE cleans up healing_proposals.
+                    store.SaveHealingProposal(proposal);
+                    store.Delete(id);
+                    Equal(0, store.LoadHealingProposals().Count);
+                    Check(!store.IsHealingRejected(id, "deadbeef01234567"));
+                }
+
+                using (var check = new SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    check.Open();
+                    using var ver = check.CreateCommand();
+                    ver.CommandText = "PRAGMA user_version";
+                    Equal(3L, Convert.ToInt64(ver.ExecuteScalar()));
+                }
+            }
+            finally { folder.Delete(true); }
+        });
+
+        suite.Run("Store rejects remote LocalAi endpoint and invalid RssHubBaseUrl", () =>
+        {
+            using var store = new Store(":memory:", new TestProtection());
+            Throws<InvalidDataException>(() => store.Save(new Options
+            {
+                LocalAi = new LocalAiOptions { Endpoint = "https://remote.example.com" }
+            }));
+            Throws<InvalidDataException>(() => store.Save(new Options
+            {
+                RssHubBaseUrl = "javascript:alert(1)"
+            }));
+            store.Save(new Options
+            {
+                RssHubBaseUrl = "https://rsshub.example.org",
+                LocalAi = new LocalAiOptions { Enabled = true, Endpoint = "http://127.0.0.1:11434", Model = "qwen2.5:3b" }
+            });
+            Equal("https://rsshub.example.org", store.Settings().RssHubBaseUrl);
+            Check(store.Settings().LocalAi.Enabled);
+        });
+    }
+}

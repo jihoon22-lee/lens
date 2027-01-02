@@ -139,6 +139,37 @@ internal sealed class PageTools(CoreWebView2 browser)
             scriptLoaded = true;
         return raw.Deserialize<PickResult>(Wire.Json) ?? new(null, null, "missing");
     }
+    public async Task<(HealingCandidate[] Candidates, string DomDigest)> ExtractCandidates(Anchor target, int max = 12)
+    {
+        try
+        {
+            var data = JsonSerializer.Serialize(target, Wire.Json);
+            var expr = $"LensPick.extractCandidates({data},{Math.Clamp(max, 1, 12)})";
+            var (ok, raw) = await TryEval(expr);
+            if (!ok && !scriptLoaded)
+            {
+                await Eval(code.Value + "\n;true");
+                scriptLoaded = true;
+                FallbackInjected = true;
+                (ok, raw) = await TryEval(expr);
+            }
+            if (!ok || raw.ValueKind != JsonValueKind.Object)
+                return ([], "");
+            var digest = raw.TryGetProperty("domDigest", out var d) && d.ValueKind == JsonValueKind.String
+                ? d.GetString() ?? ""
+                : "";
+            if (digest.Length > 32)
+                digest = digest[..32];
+            if (!raw.TryGetProperty("candidates", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return ([], digest);
+            var list = arr.Deserialize<HealingCandidate[]>(Wire.Json) ?? [];
+            return (list.Where(c => c?.Valid() == true).Take(12).ToArray(), digest);
+        }
+        catch (Exception)
+        {
+            return ([], "");
+        }
+    }
     public static async Task<byte[]> Capture(CoreWebView2 page, Clip area)
     {
         if (!area.Safe())

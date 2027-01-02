@@ -67,6 +67,14 @@ internal static class WidgetCard
             panel.Children.Add(Txt("그룹 숨김", 11, "Muted").Marg(top: 4));
         if (state.Last != null && (state.Error.Length > 0 || space.Paused(w) || w.DirectOnly))
             panel.Children.Add(Txt("최근 성공  " + Workspace.Time(state.Last.Time), 11, "Muted").Marg(top: 4));
+        if (space.ActiveHealingProposal(id) is { Candidates.Length: > 0 } proposal)
+        {
+            var cand = proposal.Candidates[0];
+            panel.Children.Add(Row(
+                Badge($"치유 제안 ({Math.Round(cand.Confidence * 100)}%)", dot: true).Marg(right: 6),
+                Btn("확인", () => shell.Edit(id), "Quiet"),
+                Btn("무시", () => space.RejectHealingProposal(id), "Quiet")).Marg(top: 6));
+        }
         if (state.Error != "")
         {
             panel.Children.Add(Txt(state.Error, 12, "Warning", wrap: true).Marg(top: 6));

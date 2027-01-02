@@ -36,7 +36,7 @@ public sealed class Store : IDisposable
         using var cmd = db.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(cmd.ExecuteScalar());
-        if (version > 2)
+        if (version > 3)
         {
             db.Dispose();
             throw new InvalidDataException("새 버전의 lens에서 만든 데이터입니다.");
@@ -53,11 +53,12 @@ public sealed class Store : IDisposable
             CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS widget_history ON history(id,seq DESC);
             CREATE TABLE IF NOT EXISTS metric_buckets (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, day INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, day));
+            CREATE TABLE IF NOT EXISTS healing_proposals (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, dom_digest TEXT NOT NULL, status INTEGER NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
-        if (version == 1)
-            Write("PRAGMA user_version=2", null);
+        if (version is 1 or 2)
+            Write("PRAGMA user_version=3", null);
         using var blobs = db.CreateCommand();
         blobs.CommandText = "SELECT id, hash FROM sample_blobs";
         using var reader = blobs.ExecuteReader();
@@ -69,7 +70,7 @@ public sealed class Store : IDisposable
     public bool NeedsUpgrade { get; private set; }
     public void MarkUpgraded()
     {
-        Write("PRAGMA user_version=2", null);
+        Write("PRAGMA user_version=3", null);
         NeedsUpgrade = false;
     }
 
@@ -123,6 +124,9 @@ public sealed class Store : IDisposable
             options.Presets.Any(p => p?.Valid() != true) ||
             options.Presets.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != options.Presets.Length ||
             options.HiddenGroups.Concat(options.PausedGroups).Concat(options.DockedGroups).Any(group => group is not { Length: > 0 and <= 60 }) ||
+            options.RssHubBaseUrl == null ||
+            (options.RssHubBaseUrl.Length > 0 && !Wire.IsWeb(options.RssHubBaseUrl)) ||
+            options.LocalAi == null || !options.LocalAi.Valid() ||
             (options.BoardLayouts != null && (options.BoardLayouts.Count > 24 ||
                 options.BoardLayouts.Any(pair => pair.Key is not { Length: > 0 and <= 60 } || pair.Value?.Valid() != true))))
             throw new InvalidDataException("화면과 그룹 설정을 확인하세요.");
@@ -533,6 +537,92 @@ public sealed class Store : IDisposable
         return valid.Select(item => item.id).ToArray();
     }
 
+    public void SaveHealingProposal(HealingProposal proposal)
+    {
+        if (proposal == null || !proposal.Valid())
+            throw new InvalidDataException("유효하지 않은 치유 제안입니다.");
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO healing_proposals VALUES($id,$digest,$status,$data,$updated)";
+        cmd.Parameters.AddWithValue("$id", proposal.WidgetId.ToString("N"));
+        cmd.Parameters.AddWithValue("$digest", proposal.DomDigest);
+        cmd.Parameters.AddWithValue("$status", (int)proposal.Status);
+        cmd.Parameters.AddWithValue("$data", Encode(proposal));
+        cmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        cmd.ExecuteNonQuery();
+    }
+
+    public void MarkHealingRejected(Guid widgetId, string domDigest)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO healing_proposals VALUES($id,$digest,$status,$data,$updated)";
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        cmd.Parameters.AddWithValue("$digest", domDigest ?? "");
+        cmd.Parameters.AddWithValue("$status", (int)HealingStatus.Rejected);
+        cmd.Parameters.AddWithValue("$data", protect.Seal("{}"u8.ToArray()));
+        cmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool IsHealingRejected(Guid widgetId, string domDigest)
+    {
+        if (string.IsNullOrEmpty(domDigest))
+            return false;
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT status, dom_digest FROM healing_proposals WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            return false;
+        return reader.GetInt32(0) == (int)HealingStatus.Rejected &&
+            string.Equals(reader.GetString(1), domDigest, StringComparison.Ordinal);
+    }
+
+    public HealingProposal? LoadHealingProposal(Guid widgetId)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT status, data FROM healing_proposals WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read() || reader.GetInt32(0) != (int)HealingStatus.ProposalReady)
+            return null;
+        try
+        {
+            var proposal = Decode<HealingProposal>((byte[])reader[1]);
+            return proposal.Valid() && proposal.WidgetId == widgetId ? proposal : null;
+        }
+        catch (Exception ex) when (BadData(ex))
+        {
+            return null;
+        }
+    }
+
+    public Dictionary<Guid, HealingProposal> LoadHealingProposals()
+    {
+        var result = new Dictionary<Guid, HealingProposal>();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id, status, data FROM healing_proposals WHERE status=$ready";
+        cmd.Parameters.AddWithValue("$ready", (int)HealingStatus.ProposalReady);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!Guid.TryParseExact(reader.GetString(0), "N", out var id))
+                continue;
+            try
+            {
+                var proposal = Decode<HealingProposal>((byte[])reader[2]);
+                if (proposal.Valid() && proposal.WidgetId == id)
+                    result[id] = proposal;
+            }
+            catch (Exception ex) when (BadData(ex)) { }
+        }
+        return result;
+    }
+
+    public void DeleteHealingProposal(Guid widgetId)
+    {
+        Write("DELETE FROM healing_proposals WHERE id=$id", null, widgetId);
+    }
+
     public void Delete(Guid id)
     {
         Write("DELETE FROM widgets WHERE id=$id", null, id);
@@ -612,8 +702,8 @@ public sealed class Store : IDisposable
         return backup;
     }
     static bool SameTarget(Widget old, Widget next) => old.Url == next.Url &&
-        JsonSerializer.Serialize(old.Target with { AutoEligible = null }, Wire.Json) ==
-        JsonSerializer.Serialize(next.Target with { AutoEligible = null }, Wire.Json);
+        JsonSerializer.Serialize(old.Target with { AutoEligible = null, Semantic = null }, Wire.Json) ==
+        JsonSerializer.Serialize(next.Target with { AutoEligible = null, Semantic = null }, Wire.Json);
 
     public RestorePreview PlanRestore(Backup data)
     {

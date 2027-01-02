@@ -61,7 +61,7 @@ public static class FeedParser
         {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
             var current = doc.RootElement;
-            var segments = pointer[1..].Split('/');
+            var segments = pointer == "/" ? [] : pointer[1..].Split('/');
             string lastName = "JSON";
             foreach (var raw in segments)
             {

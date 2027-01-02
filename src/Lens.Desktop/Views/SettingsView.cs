@@ -26,6 +26,12 @@ internal static class SettingsView
         var hotkeyKey = Choice("단축키 문자", keyLetters, keyIndex).WidthOf(74);
         var battery = Choice("배터리 사용 시 동작", ["평소와 같이 갱신", "갱신 주기 2배로 감속", "자동 갱신 일시정지"], (int)options.Battery);
         var allowPrivateFeeds = Switch("로컬 · 사설망 JSON/RSS 피드 허용 (사내 서버 · NAS)", options.AllowPrivateFeeds);
+        var rssHubBase = new TextBox { Text = options.RssHubBaseUrl }.Named("RSSHub 기본 주소");
+        var aiEnabled = Switch("로컬 AI 자체 치유 보조 사용 (옵트인 · 루프백 전용)", options.LocalAi.Enabled);
+        var aiProvider = Choice("로컬 AI 공급자", ["Ollama (127.0.0.1:11434)", "Foundry Local (OpenAI 호환)"], options.LocalAi.Provider == "foundry-local" ? 1 : 0);
+        var aiEndpoint = new TextBox { Text = options.LocalAi.Endpoint }.Named("로컬 AI 엔드포인트");
+        var aiModel = new TextBox { Text = options.LocalAi.Model }.Named("로컬 AI 모델");
+        var aiTimeout = new TextBox { Text = options.LocalAi.TimeoutSeconds.ToString(), MaxLength = 2 }.WidthOf(84).Named("로컬 AI 제한 시간");
         var quiet = Switch("방해 금지 시간 사용", options.Quiet);
         var from = new TextBox { Text = options.QuietFrom.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("시작 시각");
         var to = new TextBox { Text = options.QuietUntil.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("종료 시각");
@@ -35,6 +41,30 @@ internal static class SettingsView
             if (!TimeOnly.TryParseExact(from.Text, "HH:mm", out var start) || !TimeOnly.TryParseExact(to.Text, "HH:mm", out var end))
             {
                 Warn(owner, "시각을 24시간 형식으로 적으세요. 예를 들어 22:30입니다.");
+                return;
+            }
+            var trimmedHub = rssHubBase.Text.Trim();
+            if (trimmedHub.Length > 0 && !Wire.IsWeb(trimmedHub))
+            {
+                Warn(owner, "RSSHub 기본 주소는 http 또는 https 웹 주소여야 합니다.");
+                return;
+            }
+            if (!int.TryParse(aiTimeout.Text, out var timeoutSec) || timeoutSec is < 5 or > 45)
+            {
+                Warn(owner, "로컬 AI 제한 시간은 5~45초 사이 숫자로 입력하세요.");
+                return;
+            }
+            var localAiNext = options.LocalAi with
+            {
+                Enabled = aiEnabled.IsChecked == true,
+                Provider = aiProvider.SelectedIndex == 1 ? "foundry-local" : "ollama",
+                Endpoint = aiEndpoint.Text.Trim(),
+                Model = aiModel.Text.Trim(),
+                TimeoutSeconds = timeoutSec
+            };
+            if (!localAiNext.Valid())
+            {
+                Warn(owner, "로컬 AI 주소는 보안상 루프백(127.0.0.1 / ::1 / localhost)만 허용됩니다.");
                 return;
             }
             var previousStartup = Win.Startup;
@@ -50,6 +80,8 @@ internal static class SettingsView
                     HotkeyKey = (uint)('A' + Math.Max(0, hotkeyKey.SelectedIndex)),
                     Battery = (BatteryPolicy)Math.Clamp(battery.SelectedIndex, 0, 2),
                     AllowPrivateFeeds = allowPrivateFeeds.IsChecked == true,
+                    RssHubBaseUrl = trimmedHub,
+                    LocalAi = localAiNext,
                     Quiet = quiet.IsChecked == true,
                     QuietFrom = start,
                     QuietUntil = end
@@ -76,6 +108,18 @@ internal static class SettingsView
             Field("배터리 사용 시 동작", battery).Marg(top: 14, bottom: 0),
             allowPrivateFeeds.Marg(top: 14),
             Txt("기본값은 꺼짐입니다. 로컬호스트나 사내 IP(10.x, 192.168.x 등) 피드를 감시할 때만 켜세요.", 12, "Muted", wrap: true).Marg(top: 4),
+            Field("RSSHub 기본 주소 (선택)", rssHubBase).Marg(top: 12, bottom: 0),
+            new Expander
+            {
+                Header = "로컬 AI (자체 치유 보조 · 옵트인)",
+                IsExpanded = options.LocalAi.Enabled,
+                Content = Col(
+                    aiEnabled,
+                    Field("공급자", aiProvider).Marg(top: 8, bottom: 8),
+                    Field("루프백 주소 (127.0.0.1 / ::1 / localhost 전용)", aiEndpoint).Marg(bottom: 8),
+                    Line(Field("모델 이름", aiModel).Marg(right: 10, bottom: 0), right: Field("제한 시간 (초)", aiTimeout).Marg(bottom: 0)),
+                    Txt("기본값은 꺼짐입니다. 외부 클라우드나 원격 LAN 주소는 차단되며, 치유 제안은 반드시 사용자 1클릭 승인 후 적용됩니다.", 11, "Muted", wrap: true).Marg(top: 6)).Marg(top: 6)
+            }.Marg(top: 12),
             quiet.Marg(top: 14),
             Row(from, Txt("부터", 13, "Soft").Marg(8, 0, 14), to, Txt("까지", 13, "Soft").Marg(8)).Marg(top: 6),
             Txt("이 시간에는 변경 기록만 남습니다. 시작과 종료가 같으면 하루 내내 알림을 끕니다.", 12, "Muted", wrap: true).Marg(top: 8),

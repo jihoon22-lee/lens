@@ -6,9 +6,10 @@ namespace Lens.Desktop.Views;
 internal sealed class FeedWizardWindow : Window
 {
     readonly Workspace space;
-    readonly ComboBox kindBox;
-    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox;
-    readonly StackPanel jsonOptions;
+    readonly ComboBox kindBox, rssHubRecipeBox;
+    readonly TextBox urlBox, pointerBox, fieldsBox, nameBox, groupBox, intervalBox, rssHubBaseBox;
+    readonly StackPanel jsonOptions, rssHubOptions, rssHubParamPanel;
+    readonly List<(RecipeParam Param, TextBox Box)> rssHubParamBoxes = [];
     readonly Border preview;
     readonly TextBlock statusText;
     readonly Button testBtn, saveBtn;
@@ -26,7 +27,10 @@ internal sealed class FeedWizardWindow : Window
         MinWidth = 560;
         MinHeight = 510;
 
-        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)"], 0);
+        kindBox = Choice("피드 종류", ["JSON API (단일 수치 · 배열)", "RSS · Atom 피드 (목록)", "RSSHub 레시피 (템플릿)"], 0);
+        rssHubRecipeBox = Choice("RSSHub 레시피", RssHubTemplate.BuiltIn.Select(r => r.Title).ToArray(), 0);
+        rssHubBaseBox = new TextBox { Text = space.Options.RssHubBaseUrl }.Named("RSSHub 서버 주소");
+        rssHubParamPanel = Col();
         urlBox = new TextBox { Text = "" }.Named("피드 주소");
         pointerBox = new TextBox { Text = "/" }.Named("JSON 경로");
         fieldsBox = new TextBox { Text = "" }.Named("배열 표시 필드");
@@ -41,10 +45,51 @@ internal sealed class FeedWizardWindow : Window
         jsonOptions = Col(
             Field("JSON Pointer 경로 (예: /rates/KRW, /items/0/price)", pointerBox),
             Field("배열 표시 필드 (선택, 쉼표 구분 · 예: title,price)", fieldsBox));
+        rssHubOptions = Col(
+            Field("RSSHub 인스턴스 주소 (설정에서 기본값 지정 가능)", rssHubBaseBox),
+            Field("레시피 템플릿", rssHubRecipeBox),
+            rssHubParamPanel);
+        rssHubOptions.Visibility = Visibility.Collapsed;
+
+        void RebuildRecipeParams()
+        {
+            rssHubParamBoxes.Clear();
+            rssHubParamPanel.Children.Clear();
+            var recipe = RssHubTemplate.BuiltIn[Math.Clamp(rssHubRecipeBox.SelectedIndex, 0, RssHubTemplate.BuiltIn.Length - 1)];
+            rssHubParamPanel.Children.Add(Txt(recipe.Description, 11, "Muted", wrap: true).Marg(bottom: 8));
+            foreach (var p in recipe.Params)
+            {
+                var box = new TextBox { Text = p.Placeholder }.Named(p.Label);
+                box.TextChanged += (_, _) => SyncRecipeUrl();
+                rssHubParamBoxes.Add((p, box));
+                rssHubParamPanel.Children.Add(Field(p.Label, box));
+            }
+            intervalBox.Text = recipe.DefaultIntervalMinutes.ToString();
+            SyncRecipeUrl();
+        }
+        void SyncRecipeUrl()
+        {
+            if (kindBox.SelectedIndex != 2)
+                return;
+            var recipe = RssHubTemplate.BuiltIn[Math.Clamp(rssHubRecipeBox.SelectedIndex, 0, RssHubTemplate.BuiltIn.Length - 1)];
+            var values = rssHubParamBoxes.ToDictionary(x => x.Param.Key, x => x.Box.Text);
+            if (RssHubTemplate.TryBuildUrl(rssHubBaseBox.Text, recipe, values, out var built, out var err))
+            {
+                urlBox.Text = built;
+                statusText.Text = "완성된 RSSHub 주소입니다. 미리보기 테스트를 눌러 응답을 확인하세요.";
+            }
+            else if (rssHubBaseBox.Text.Trim().Length > 0)
+                statusText.Text = err;
+        }
+        rssHubRecipeBox.SelectionChanged += (_, _) => { RebuildRecipeParams(); InvalidateTest(); };
+        rssHubBaseBox.TextChanged += (_, _) => { SyncRecipeUrl(); InvalidateTest(); };
 
         kindBox.SelectionChanged += (_, _) =>
         {
             jsonOptions.Visibility = kindBox.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+            rssHubOptions.Visibility = kindBox.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            if (kindBox.SelectedIndex == 2)
+                RebuildRecipeParams();
             InvalidateTest();
         };
         urlBox.TextChanged += (_, _) => InvalidateTest();
@@ -69,6 +114,7 @@ internal sealed class FeedWizardWindow : Window
             Txt("초경량 JSON · RSS 피드 추가", 21, "Ink", true).Marg(bottom: 14),
             Section("피드 소스",
                 Field("종류", kindBox),
+                rssHubOptions,
                 Field("주소 (http/https)", urlRow),
                 jsonOptions,
                 policyNote),
@@ -101,6 +147,17 @@ internal sealed class FeedWizardWindow : Window
 
     async Task TestFeedAsync()
     {
+        if (kindBox.SelectedIndex == 2)
+        {
+            var recipe = RssHubTemplate.BuiltIn[Math.Clamp(rssHubRecipeBox.SelectedIndex, 0, RssHubTemplate.BuiltIn.Length - 1)];
+            var values = rssHubParamBoxes.ToDictionary(x => x.Param.Key, x => x.Box.Text);
+            if (!RssHubTemplate.TryBuildUrl(rssHubBaseBox.Text, recipe, values, out var built, out var err))
+            {
+                statusText.Text = err;
+                return;
+            }
+            urlBox.Text = built;
+        }
         if (!TryUrl(urlBox.Text, out var url))
         {
             statusText.Text = "http 또는 https 웹 주소를 입력하세요.";

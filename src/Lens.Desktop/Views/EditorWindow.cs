@@ -25,14 +25,17 @@ internal sealed class EditorWindow : Window
     readonly AlertType[] secondaryAlerts;
     readonly TextBlock error;
     readonly Button save;
+    readonly JsonPromotionCandidate? jsonPromotion;
     bool previewMiniature;
     public Widget? Result { get; private set; }
 
-    public EditorWindow(Workspace space, Widget draft, Snapshot? capture = null, bool reset = false, bool imported = false)
+    public EditorWindow(Workspace space, Widget draft, Snapshot? capture = null, bool reset = false, bool imported = false,
+        JsonPromotionCandidate? jsonPromotion = null)
     {
         this.space = space;
         original = draft;
         this.reset = reset;
+        this.jsonPromotion = jsonPromotion;
         snapshot = capture;
         state = capture == null ? space.Last(draft.Id) : new Observation { Last = capture };
         bool editing = space.Find(draft.Id) != null;
@@ -387,9 +390,45 @@ internal sealed class EditorWindow : Window
         error = Txt("", 12, "Bad", wrap: true);
         var bottom = Col(error, Line(new Border(), right: Row(close.Marg(right: 8), save)).Marg(top: 4)).Marg(top: 10);
         var title = Txt(editing ? "위젯 설정" : "내 위젯 만들기", 22, "Ink", true).Marg(bottom: 20);
+        var banners = Col();
+        if (editing && space.ActiveHealingProposal(draft.Id) is { Candidates.Length: > 0 } proposal)
+        {
+            var topCandidate = proposal.Candidates[0];
+            var previewVal = topCandidate.PreviewReading.Kind == "area" ? "영역 이미지" : topCandidate.PreviewReading.Text;
+            var pct = Math.Round(topCandidate.Confidence * 100);
+            var reasonText = string.IsNullOrWhiteSpace(topCandidate.Reason) ? "시맨틱 유사도 일치" : topCandidate.Reason;
+            var healCard = Box(
+                Line(
+                    Col(
+                        Row(Badge($"치유 제안 ({pct}%)", dot: true).Marg(right: 8), Txt(topCandidate.Source == "local-slm" ? "로컬 AI" : "규칙 분석", 11, "Muted")),
+                        Txt($"후보 값: {previewVal}  ·  {reasonText}", 12, "Ink", true, wrap: true).Marg(top: 6),
+                        Txt("자동으로 변경하지 않았습니다. 확인 후 승인할 때만 새 앵커를 적용합니다.", 11, "Muted", wrap: true).Marg(top: 3)),
+                    right: Row(
+                        Btn("무시", () => { space.RejectHealingProposal(draft.Id); DialogResult = false; }, "Quiet").Marg(right: 6),
+                        Btn("이 위치로 갱신", () =>
+                        {
+                            space.AcceptHealingProposal(draft.Id, topCandidate.CandidateIndex);
+                            Result = space.Find(draft.Id);
+                            DialogResult = true;
+                        }, "Primary", "\uE73E"))),
+                "Mint", 12, 10, "Focus").Marg(bottom: 14);
+            banners.Children.Add(healCard);
+        }
+        if (!editing && jsonPromotion != null)
+        {
+            var promoCard = Box(
+                Line(
+                    Col(
+                        Row(Badge("초경량 JSON 전환 가능", dot: true).Marg(right: 8), Txt($"경로 {jsonPromotion.JsonPointer}", 11, "Muted")),
+                        Txt("브라우저 프로세스 없이 공개 GET JSON API로 직접 갱신할 수 있습니다 (무인증 · SSRF 검증 완료).", 12, "Ink", wrap: true).Marg(top: 5)),
+                    right: Btn("초경량 JSON 피드로 전환", SaveAsJsonPromotion, "Primary", "\uE945")),
+                "Mint", 12, 10, "Focus").Marg(bottom: 14);
+            banners.Children.Add(promoCard);
+        }
+        var headerArea = banners.Children.Count > 0 ? Col(title.Marg(bottom: 12), banners) : (UIElement)title;
         var body = Width < 710 ?
-            Line(Scroll(Col(left.Marg(bottom: 18), fields).Marg(right: 12)), top: title, bottom: bottom) :
-            Line(Scroll(fields.Marg(0, 0, 12)), left: Scroll(left).WidthOf(316).Marg(right: 24), top: title, bottom: bottom);
+            Line(Scroll(Col(left.Marg(bottom: 18), fields).Marg(right: 12)), top: headerArea, bottom: bottom) :
+            Line(Scroll(fields.Marg(0, 0, 12)), left: Scroll(left).WidthOf(316).Marg(right: 24), top: headerArea, bottom: bottom);
         Content = body.Marg(24, 22, 16, 22);
         name.TextChanged += (_, _) => Draw();
         mode.SelectionChanged += (_, _) => Draw();
@@ -517,7 +556,46 @@ internal sealed class EditorWindow : Window
         catch (Exception) { error.Text = "저장할 수 없습니다. 디스크와 접근 권한을 확인하세요."; }
     }
 
-    public static Guid? Preview(Window owner, Workspace space, string url, Anchor target, Snapshot sample, Widget? edit = null, bool imported = false, bool update = false)
+    void SaveAsJsonPromotion()
+    {
+        if (jsonPromotion == null)
+            return;
+        try
+        {
+            _ = int.TryParse(minutes.Text, out int interval);
+            if (interval is < 1 or > 1440)
+                interval = 5;
+            var widgetName = string.IsNullOrWhiteSpace(name.Text) ? Host(jsonPromotion.EndpointUrl) : name.Text.Trim();
+            var anchor = FeedParser.MakeAnchor(SourceKind.Json, jsonPromotion.MatchedReading);
+            var w = new Widget
+            {
+                Name = widgetName[..Math.Min(180, widgetName.Length)],
+                Group = group.Text.Trim(),
+                Url = jsonPromotion.EndpointUrl,
+                Source = SourceKind.Json,
+                Feed = new FeedSource { Pointer = jsonPromotion.JsonPointer, Fields = jsonPromotion.Fields },
+                Target = anchor,
+                Interval = interval,
+                Compact = true,
+                Limit = Math.Clamp(original.Limit, 1, 100),
+                Layout = original.Layout with
+                {
+                    Width = jsonPromotion.MatchedReading.Kind == "list" ? 380 : 300,
+                    Height = jsonPromotion.MatchedReading.Kind == "list" ? 230 : 145
+                }
+            };
+            w.Check();
+            var snap = new Snapshot(jsonPromotion.MatchedReading, [], [], [], DateTimeOffset.UtcNow);
+            space.AddOrEdit(w, snap, reset: true);
+            Result = w;
+            DialogResult = true;
+        }
+        catch (InvalidDataException ex) { error.Text = ex.Message; }
+        catch (Exception) { error.Text = "JSON 피드 위젯으로 저장할 수 없습니다."; }
+    }
+
+    public static Guid? Preview(Window owner, Workspace space, string url, Anchor target, Snapshot sample, Widget? edit = null, bool imported = false, bool update = false,
+        JsonPromotionCandidate? jsonPromotion = null)
     {
         var draft = edit ?? new Widget { Name = sample.Reading.Caption, Url = url, Target = target, Compact = false };
         bool changedKind = draft.Target.Kind != target.Kind;
@@ -555,7 +633,7 @@ internal sealed class EditorWindow : Window
             Layout = layout,
             Compact = !changedKind && draft.Compact
         };
-        var editor = new EditorWindow(space, draft, sample, !update, imported) { Owner = owner };
+        var editor = new EditorWindow(space, draft, sample, !update, imported, jsonPromotion) { Owner = owner };
         return editor.ShowDialog() == true ? editor.Result?.Id : null;
     }
 }
