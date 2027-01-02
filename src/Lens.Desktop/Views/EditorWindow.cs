@@ -425,7 +425,7 @@ internal sealed class EditorWindow : Window
                 "Mint", 12, 10, "Focus").Marg(bottom: 14);
             banners.Children.Add(promoCard);
         }
-        var headerArea = banners.Children.Count > 0 ? Col(title.Marg(bottom: 12), banners) : title;
+        var headerArea = banners.Children.Count > 0 ? Col(title.Marg(bottom: 12), banners) : (UIElement)title;
         var body = Width < 710 ?
             Line(Scroll(Col(left.Marg(bottom: 18), fields).Marg(right: 12)), top: headerArea, bottom: bottom) :
             Line(Scroll(fields.Marg(0, 0, 12)), left: Scroll(left).WidthOf(316).Marg(right: 24), top: headerArea, bottom: bottom);
