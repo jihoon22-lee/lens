@@ -19,6 +19,9 @@ McpProtocolTests.Register(suite);
 NotificationTests.Register(suite);
 PushSensorTests.Register(suite);
 IciLauncherTests.Register(suite);
+WebMcpPolicyTests.Register(suite);
+AttentionRankTests.Register(suite);
+RecipePackageTests.Register(suite);
 
 suite.Cases.Add(new XAttribute("tests", suite.Cases.Elements().Count()), new XAttribute("failures", suite.Failures));
 if (args.Length == 1)

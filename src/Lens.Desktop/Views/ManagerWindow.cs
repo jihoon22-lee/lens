@@ -416,6 +416,9 @@ internal sealed class ManagerWindow : Window
         if (activeGroup != null)
             Add($"‘{activeGroup}’ 그룹만 격자 정렬", () => shell.ArrangeWidgets(grid: true, groupOnly: activeGroup));
         menu.Items.Add(new Separator());
+        Add("레시피 내보내기 (.lensrecipe.json)…", () => ExportRecipe(activeGroup));
+        Add("레시피 가져오기 (.lensrecipe.json)…", ImportRecipe);
+        menu.Items.Add(new Separator());
         Add("현재 배치를 프리셋으로 저장…", () =>
         {
             var name = LensDialog.Prompt(this, "레이아웃 프리셋 저장", "현재 위젯의 위치·크기·표시 상태를 프리셋으로 저장합니다.", confirmLabel: "저장");
@@ -450,5 +453,63 @@ internal sealed class ManagerWindow : Window
         menu.PlacementTarget = anchor;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    void ExportRecipe(string? activeGroup)
+    {
+        var targets = Space.Widgets
+            .Where(w => activeGroup == null || w.Group == activeGroup)
+            .ToArray();
+        if (targets.Length == 0)
+        {
+            Info(this, "내보낼 위젯이 없습니다.");
+            return;
+        }
+        var title = activeGroup != null ? $"{activeGroup} 레시피" : "내 lens 위젯 레시피";
+        var exported = RecipePackage.Export(targets, title);
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "lens 레시피|*.lensrecipe.json|JSON 파일|*.json",
+            FileName = "lens-widgets.lensrecipe.json"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+        try
+        {
+            File.WriteAllText(dlg.FileName, exported.Json, new System.Text.UTF8Encoding(false));
+            var msg = exported.Warnings.Length == 0
+                ? "인증 정보와 개인 설정이 제거된 .lensrecipe.json을 저장했습니다."
+                : "레시피를 저장했습니다.\n\n" + string.Join('\n', exported.Warnings.Take(5));
+            Info(this, msg);
+        }
+        catch (Exception) { Warn(this, "레시피 파일을 저장할 수 없습니다."); }
+    }
+
+    void ImportRecipe()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "lens 레시피|*.lensrecipe.json;*.json",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+        try
+        {
+            var info = new FileInfo(dlg.FileName);
+            if (info.Length > RecipePackage.MaxBytes)
+                throw new InvalidDataException("레시피 파일 크기가 256KB를 초과합니다.");
+            var json = File.ReadAllText(dlg.FileName, System.Text.Encoding.UTF8);
+            var imported = RecipePackage.Import(json, null, Space.Options.AllowPrivateFeeds);
+            var names = string.Join(", ", imported.Widgets.Take(5).Select(w => w.Name));
+            if (!Ask(this, $"레시피에서 위젯 {imported.Widgets.Length}개를 추가할까요?\n({names})\n\n보안상 MCP 노출·외부 알림·로컬 AI 옵션은 모두 꺼진 상태로 가져옵니다.", confirmLabel: "가져오기"))
+                return;
+            foreach (var w in imported.Widgets)
+                Space.AddOrEdit(w);
+            Redraw(true);
+            Info(this, $"위젯 {imported.Widgets.Length}개를 가져왔습니다.");
+        }
+        catch (InvalidDataException ex) { Warn(this, ex.Message); }
+        catch (Exception) { Warn(this, "레시피 파일을 읽을 수 없습니다."); }
     }
 }

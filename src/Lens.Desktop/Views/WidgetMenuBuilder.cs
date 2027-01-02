@@ -39,6 +39,8 @@ internal static class WidgetMenuBuilder
         Add("변경 기록", () => shell.History(id));
         if (w.Target.Kind == "value" || w.Rule.HasCellTarget)
             Add("추이 분석 (90일)", () => shell.Trend(id));
+        else if (w.Target.Kind == "area")
+            Add("시각 타임랩스 (90일)", () => shell.Trend(id));
         Add(w.DirectOnly ? "Chrome에서 갱신" : "지금 갱신", () => shell.Refresh(id));
         if (!w.DirectOnly)
             Add(w.Paused ? "자동 갱신 재개" : "자동 갱신 일시정지", () => EditState(x => x with { Paused = !x.Paused }));

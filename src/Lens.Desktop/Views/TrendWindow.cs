@@ -12,7 +12,10 @@ internal sealed class TrendWindow : Window
     readonly Widget widget;
     readonly Grid body = new();
     readonly List<(int Hours, Button Button)> rangeButtons = [];
+    System.Windows.Threading.DispatcherTimer? playbackTimer;
     int selectedHours = 24 * 7;
+    int frameIndex;
+    int playbackSpeed = 1;
 
     public TrendWindow(Workspace space, Widget widget)
     {
@@ -51,6 +54,7 @@ internal sealed class TrendWindow : Window
         var footer = Line(Txt("로컬 저장소에 최대 90일간 암호화 보관됩니다.", 12, "Muted"), right: Row(export.Marg(right: 8), close));
 
         Content = Line(body, top: header.Marg(bottom: 16), bottom: footer.Marg(top: 16)).Marg(22, 20, 22, 18);
+        Closed += (_, _) => playbackTimer?.Stop();
         Render();
     }
 
@@ -69,6 +73,12 @@ internal sealed class TrendWindow : Window
             btn.SetResourceReference(ForegroundProperty, active ? "Accent" : "Soft");
         }
         body.Children.Clear();
+        playbackTimer?.Stop();
+        if (widget.Target.Kind == "area")
+        {
+            RenderTimelapse();
+            return;
+        }
         var points = LoadRange();
         var summary = Metrics.Summarize(points);
         if (summary == null)
@@ -259,6 +269,101 @@ internal sealed class TrendWindow : Window
         canvas.Children.Add(dot);
 
         return new Viewbox { Child = canvas, Stretch = Stretch.Fill, Height = chartH };
+    }
+
+    void RenderTimelapse()
+    {
+        var since = DateTimeOffset.UtcNow.AddHours(-selectedHours);
+        var frames = space.Store.QueryTimelapseFrames(widget.Id, since);
+        if (frames.Count == 0)
+        {
+            body.Children.Add(Box(Col(
+                Txt("선택한 기간에 저장된 시각 변화 프레임이 없습니다.", 15, "Ink", true),
+                Txt("영역 위젯의 시각 변화가 감지될 때 최소 1시간 간격으로 최대 90일간(180장 · 25MB 상한) 암호화 보관됩니다.", 13, "Muted", wrap: true).Marg(top: 8)), pad: 24));
+            return;
+        }
+
+        frameIndex = Math.Clamp(frameIndex, 0, frames.Count - 1);
+        var imageHost = Box(null, "ImageMatte", 8, 10, "Line");
+        imageHost.MinHeight = 220;
+        var stampText = Txt("", 12, "Soft", true);
+        var slider = new Slider
+        {
+            Minimum = 0,
+            Maximum = Math.Max(0, frames.Count - 1),
+            Value = frameIndex,
+            TickFrequency = 1,
+            IsSnapToTickEnabled = true
+        };
+        var playBtn = Btn("재생", () => { }, "Quiet", "\uE768");
+        var speedBtn = Btn($"{playbackSpeed}x", () => { }, "Quiet");
+        var compareIciBtn = Btn("이전 프레임과 ici로 비교", () => { }, "Quiet", "\uE8B8");
+
+        void ShowFrame(int idx)
+        {
+            frameIndex = Math.Clamp(idx, 0, frames.Count - 1);
+            var frame = frames[frameIndex];
+            var img = Png(frame.Data);
+            img.MaxHeight = 280;
+            imageHost.Child = img;
+            stampText.Text = $"{frameIndex + 1} / {frames.Count}  ·  {frame.Time.LocalDateTime:yyyy.MM.dd HH:mm}";
+            if ((int)slider.Value != frameIndex)
+                slider.Value = frameIndex;
+            compareIciBtn.IsEnabled = frameIndex > 0 && Platform.IciLauncher.FindExecutable(space.Options.IciExecutablePath) != null;
+        }
+
+        slider.ValueChanged += (_, e) => ShowFrame((int)Math.Round(e.NewValue));
+        var prevBtn = Tool("\uE76B", "이전 프레임", () => ShowFrame(frameIndex - 1));
+        var nextBtn = Tool("\uE76C", "다음 프레임", () => ShowFrame(frameIndex + 1));
+        compareIciBtn.Click += (_, _) =>
+        {
+            if (frameIndex <= 0)
+                return;
+            if (!Platform.IciLauncher.LaunchCompare(frames[frameIndex - 1].Data, frames[frameIndex].Data, space.Options.IciExecutablePath, out var err))
+                Warn(this, err);
+        };
+
+        playbackTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(1000.0 / playbackSpeed)
+        };
+        playbackTimer.Tick += (_, _) =>
+        {
+            if (frameIndex + 1 >= frames.Count)
+                ShowFrame(0);
+            else
+                ShowFrame(frameIndex + 1);
+        };
+        playBtn.Click += (_, _) =>
+        {
+            if (playbackTimer.IsEnabled)
+            {
+                playbackTimer.Stop();
+                playBtn.Content = Row(Glyph("\uE768", 14).Marg(right: 6), new TextBlock { Text = "재생" });
+            }
+            else
+            {
+                playbackTimer.Start();
+                playBtn.Content = Row(Glyph("\uE769", 14).Marg(right: 6), new TextBlock { Text = "일시정지" });
+            }
+        };
+        speedBtn.Click += (_, _) =>
+        {
+            playbackSpeed = playbackSpeed switch { 1 => 2, 2 => 4, _ => 1 };
+            speedBtn.Content = $"{playbackSpeed}x";
+            playbackTimer.Interval = TimeSpan.FromMilliseconds(1000.0 / playbackSpeed);
+        };
+
+        var controls = Line(
+            Row(prevBtn, playBtn.Marg(4, 0, 4, 0), nextBtn, speedBtn.Marg(left: 8)),
+            right: compareIciBtn);
+        var card = Box(Col(
+            Line(Txt("90일 시각 타임랩스", 13, "Ink", true), right: stampText).Marg(bottom: 10),
+            imageHost,
+            slider.Marg(top: 12, bottom: 8),
+            controls), "Card", 16, 12);
+        body.Children.Add(card);
+        ShowFrame(frameIndex);
     }
 
     void ExportCsv()

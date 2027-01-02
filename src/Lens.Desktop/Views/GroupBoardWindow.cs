@@ -17,7 +17,10 @@ internal sealed class GroupBoardWindow : Window
     readonly ScrollViewer scroller;
     readonly Button collapseBtn;
     readonly Button pinBtn;
-    bool initialized, disposing, collapsed;
+    readonly Button attentionBtn;
+    bool initialized, disposing, collapsed, menuOpen;
+    DateTimeOffset lastReorderUtc = DateTimeOffset.MinValue;
+    Widget[]? cachedOrder;
     double expandedHeight = 460;
 
     public string GroupName => group;
@@ -46,12 +49,20 @@ internal sealed class GroupBoardWindow : Window
 
         collapseBtn = Tool("\uE70E", "접기 / 펼치기", ToggleCollapse);
         pinBtn = Tool("\uE718", "항상 위 전환", TogglePin);
+        attentionBtn = Tool("\uE8CB", "주의도 기반 정렬 전환", () =>
+        {
+            Space.ToggleAttentionSort(group);
+            lastReorderUtc = DateTimeOffset.MinValue;
+            UpdateAttentionIcon();
+            RefreshItems();
+        });
+        UpdateAttentionIcon();
         var refreshBtn = Tool("\uE72C", "그룹 갱신", () => _ = Space.RefreshGroup(group));
         var undockBtn = Tool("\uE8A7", "개별 위젯으로 분리", () => Space.ToggleGroupDock(group));
 
         var header = Box(
             Line(Row(Glyph("\uE8B7", 14, "Accent").Marg(right: 8), titleText, countPill),
-                right: Row(refreshBtn, pinBtn, collapseBtn, undockBtn)),
+                right: Row(attentionBtn, refreshBtn, pinBtn, collapseBtn, undockBtn)),
             "SurfaceElevated", 0, 0, "Line");
         header.Padding = new Thickness(12, 7, 8, 7);
         header.BorderThickness = new Thickness(0, 0, 0, 1);
@@ -129,6 +140,12 @@ internal sealed class GroupBoardWindow : Window
         expandedHeight = Math.Max(160, pos.Height);
     }
 
+    void UpdateAttentionIcon()
+    {
+        var active = Space.IsAttentionSorted(group);
+        attentionBtn.Content = Glyph("\uE8CB", 14, active ? "Accent" : "Soft");
+    }
+
     void TogglePin()
     {
         Topmost = !Topmost;
@@ -181,9 +198,36 @@ internal sealed class GroupBoardWindow : Window
             Win.Level(Win.Handle(this), Topmost, true);
     }
 
-    Widget[] GroupMembers() => Space.Widgets
-        .Where(w => w.Group == group && !Space.Hidden(w))
-        .ToArray();
+    Widget[] GroupMembers()
+    {
+        var raw = Space.Widgets
+            .Where(w => w.Group == group && !Space.Hidden(w))
+            .ToArray();
+        if (!Space.IsAttentionSorted(group))
+            return raw;
+        var now = DateTimeOffset.UtcNow;
+        if (menuOpen || (cachedOrder != null && now - lastReorderUtc < TimeSpan.FromSeconds(10) && cachedOrder.Length == raw.Length))
+            return cachedOrder!.Select(c => raw.FirstOrDefault(r => r.Id == c.Id)).OfType<Widget>().ToArray();
+        var sorted = raw
+            .OrderByDescending(w =>
+            {
+                var obs = Space.Last(w.Id);
+                return AttentionRank.Score(
+                    obs.FailureKind,
+                    obs.Error.Length > 0,
+                    Space.ActiveHealingProposal(w.Id) != null,
+                    obs.LastAlert,
+                    Space.HasActiveAnomaly(w.Id),
+                    Space.Paused(w),
+                    w.ActiveHours is { Enabled: true } h && !h.IsActive(DateTime.Now),
+                    now);
+            })
+            .ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+        cachedOrder = sorted;
+        lastReorderUtc = now;
+        return sorted;
+    }
 
     public void RefreshItems(Widget[]? members = null)
     {
@@ -211,6 +255,8 @@ internal sealed class GroupBoardWindow : Window
                 var menu = shell.Actions(current);
                 menu.PlacementTarget = card;
                 menu.Placement = PlacementMode.MousePoint;
+                menu.Opened += (_, _) => menuOpen = true;
+                menu.Closed += (_, _) => menuOpen = false;
                 menu.IsOpen = true;
                 e.Handled = true;
             };

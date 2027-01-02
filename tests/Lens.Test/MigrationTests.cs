@@ -75,7 +75,7 @@ internal static class MigrationTests
                     check.Open();
                     using var ver = check.CreateCommand();
                     ver.CommandText = "PRAGMA user_version";
-                    Equal(4L, Convert.ToInt64(ver.ExecuteScalar()));
+                    Equal(5L, Convert.ToInt64(ver.ExecuteScalar()));
                 }
             }
             finally { folder.Delete(true); }
@@ -129,6 +129,57 @@ internal static class MigrationTests
                     using var cmd = sql.CreateCommand();
                     cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='push_tokens'";
                     Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+                }
+            }
+            finally { folder.Delete(true); }
+        });
+
+        suite.Run("SQLite v4 migrates to v5 with timelapse_frames dedup, 180-frame uniform thinning and cascade delete", () =>
+        {
+            var folder = Directory.CreateTempSubdirectory("lens-v4-v5-");
+            try
+            {
+                var path = Path.Combine(folder.FullName, "board.sqlite");
+                var w = DefaultWidget with { Id = Guid.NewGuid(), Target = new Anchor { Tag = "canvas", Kind = "area", Attrs = new() { ["id"] = "chart" } } };
+                using (var sql = new SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    sql.Open();
+                    using var cmd = sql.CreateCommand();
+                    cmd.CommandText = """
+                        PRAGMA user_version=4;
+                        CREATE TABLE widgets (id TEXT PRIMARY KEY, config BLOB NOT NULL);
+                        CREATE TABLE samples (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, data BLOB NOT NULL);
+                        CREATE TABLE sample_blobs (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, hash TEXT NOT NULL, data BLOB NOT NULL);
+                        CREATE TABLE history (seq INTEGER PRIMARY KEY,id TEXT REFERENCES widgets(id) ON DELETE CASCADE,data BLOB NOT NULL);
+                        CREATE INDEX widget_history ON history(id,seq DESC);
+                        CREATE TABLE metric_buckets (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, day INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, day));
+                        CREATE TABLE healing_proposals (id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, dom_digest TEXT NOT NULL, status INTEGER NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL);
+                        CREATE TABLE widget_deps (derived_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, source_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, PRIMARY KEY(derived_id, source_id));
+                        CREATE INDEX idx_widget_deps_source ON widget_deps(source_id);
+                        CREATE TABLE push_tokens (widget_id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, token_hash BLOB NOT NULL, meta BLOB NOT NULL, last_seen INTEGER);
+                        CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
+                        """;
+                    cmd.ExecuteNonQuery();
+                }
+
+                using (var store = new Store(path, new TestProtection()))
+                {
+                    store.Save(w);
+                    var baseTime = Now;
+                    Check(store.SaveTimelapseFrame(w.Id, baseTime, "h0", "image/png", [1, 2, 3], minIntervalSeconds: 0));
+                    // Duplicate hash is skipped.
+                    Check(!store.SaveTimelapseFrame(w.Id, baseTime.AddHours(1), "h0", "image/png", [1, 2, 3], minIntervalSeconds: 0));
+                    // Insert 195 unique frames across ~8 days -> thinned down to 180 while keeping endpoints.
+                    for (int i = 1; i <= 195; i++)
+                        Check(store.SaveTimelapseFrame(w.Id, baseTime.AddHours(i), $"h{i}", "image/png", [(byte)(i & 0xFF), 2, 3], minIntervalSeconds: 0));
+                    var frames = store.QueryTimelapseFrames(w.Id, baseTime.AddDays(-1));
+                    Equal(Store.MaxTimelapseFramesPerWidget, frames.Count);
+                    Equal("h0", frames[0].Hash);
+                    Equal("h195", frames[^1].Hash);
+
+                    // Cascade delete removes all frames.
+                    store.Delete(w.Id);
+                    Equal(0, store.QueryTimelapseFrames(w.Id, baseTime.AddDays(-1)).Count);
                 }
             }
             finally { folder.Delete(true); }

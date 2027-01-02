@@ -10,6 +10,8 @@ public interface IProtection
     byte[] Open(byte[] bytes);
 }
 
+public sealed record TimelapseFrame(Guid WidgetId, DateTimeOffset Time, string Hash, string Mime, byte[] Data);
+
 public sealed record Backup(int Version, Options Options, Widget[] Widgets);
 public sealed record RestorePreview(Backup Backup, string[] Added, string[] Changed, string[] ReplacedTargets, int Unchanged);
 public sealed class Store : IDisposable
@@ -36,7 +38,7 @@ public sealed class Store : IDisposable
         using var cmd = db.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(cmd.ExecuteScalar());
-        if (version > 4)
+        if (version > 5)
         {
             db.Dispose();
             throw new InvalidDataException("새 버전의 lens에서 만든 데이터입니다.");
@@ -57,11 +59,13 @@ public sealed class Store : IDisposable
             CREATE TABLE IF NOT EXISTS widget_deps (derived_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, source_id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, PRIMARY KEY(derived_id, source_id));
             CREATE INDEX IF NOT EXISTS idx_widget_deps_source ON widget_deps(source_id);
             CREATE TABLE IF NOT EXISTS push_tokens (widget_id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE, token_hash BLOB NOT NULL, meta BLOB NOT NULL, last_seen INTEGER);
+            CREATE TABLE IF NOT EXISTS timelapse_frames (id TEXT NOT NULL REFERENCES widgets(id) ON DELETE CASCADE, ts INTEGER NOT NULL, hash TEXT NOT NULL, mime TEXT NOT NULL, byte_len INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(id, ts));
+            CREATE INDEX IF NOT EXISTS idx_timelapse_id_ts ON timelapse_frames(id, ts DESC);
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
             """;
         cmd.ExecuteNonQuery();
-        if (version is 1 or 2 or 3)
-            Write("PRAGMA user_version=4", null);
+        if (version is 1 or 2 or 3 or 4)
+            Write("PRAGMA user_version=5", null);
         using var blobs = db.CreateCommand();
         blobs.CommandText = "SELECT id, hash FROM sample_blobs";
         using var reader = blobs.ExecuteReader();
@@ -73,7 +77,7 @@ public sealed class Store : IDisposable
     public bool NeedsUpgrade { get; private set; }
     public void MarkUpgraded()
     {
-        Write("PRAGMA user_version=4", null);
+        Write("PRAGMA user_version=5", null);
         NeedsUpgrade = false;
     }
 
@@ -126,7 +130,7 @@ public sealed class Store : IDisposable
             !Enum.IsDefined(options.Battery) || options.Presets == null || options.Presets.Length > 12 ||
             options.Presets.Any(p => p?.Valid() != true) ||
             options.Presets.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != options.Presets.Length ||
-            options.HiddenGroups.Concat(options.PausedGroups).Concat(options.DockedGroups).Any(group => group is not { Length: > 0 and <= 60 }) ||
+            options.HiddenGroups.Concat(options.PausedGroups).Concat(options.DockedGroups).Concat(options.AttentionSortGroups ?? []).Any(group => group is not { Length: > 0 and <= 60 }) ||
             options.RssHubBaseUrl == null ||
             (options.RssHubBaseUrl.Length > 0 && !Wire.IsWeb(options.RssHubBaseUrl)) ||
             options.LocalAi == null || !options.LocalAi.Valid() ||
@@ -737,6 +741,124 @@ public sealed class Store : IDisposable
         cmd.Parameters.AddWithValue("$seen", seenUtc.ToUnixTimeSeconds());
         cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
         cmd.ExecuteNonQuery();
+    }
+
+    public const int MaxTimelapseFramesPerWidget = 180;
+    public const long MaxTimelapseBytesPerWidget = 25_000_000;
+
+    public bool SaveTimelapseFrame(Guid widgetId, DateTimeOffset timeUtc, string hash, string mime, byte[] rawBytes, int minIntervalSeconds = 3600)
+    {
+        if (widgetId == Guid.Empty || rawBytes == null || rawBytes.Length == 0 || string.IsNullOrEmpty(hash))
+            return false;
+        var ts = timeUtc.ToUnixTimeSeconds();
+        var cutoffTs = timeUtc.AddDays(-Metrics.RetentionDays).ToUnixTimeSeconds();
+
+        using (var latest = db.CreateCommand())
+        {
+            latest.CommandText = "SELECT ts, hash FROM timelapse_frames WHERE id=$id ORDER BY ts DESC LIMIT 1";
+            latest.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+            using var reader = latest.ExecuteReader();
+            if (reader.Read())
+            {
+                var prevTs = reader.GetInt64(0);
+                var prevHash = reader.GetString(1);
+                if (string.Equals(prevHash, hash, StringComparison.Ordinal))
+                    return false;
+                if (minIntervalSeconds > 0 && ts - prevTs < minIntervalSeconds)
+                    return false;
+            }
+        }
+
+        using var tx = db.BeginTransaction();
+        using (var ins = db.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT OR REPLACE INTO timelapse_frames VALUES($id,$ts,$hash,$mime,$len,$data)";
+            ins.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+            ins.Parameters.AddWithValue("$ts", ts);
+            ins.Parameters.AddWithValue("$hash", hash);
+            ins.Parameters.AddWithValue("$mime", mime);
+            ins.Parameters.AddWithValue("$len", rawBytes.Length);
+            ins.Parameters.AddWithValue("$data", protect.Seal(rawBytes));
+            ins.ExecuteNonQuery();
+        }
+        using (var prune = db.CreateCommand())
+        {
+            prune.Transaction = tx;
+            prune.CommandText = "DELETE FROM timelapse_frames WHERE id=$id AND ts < $cutoff";
+            prune.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+            prune.Parameters.AddWithValue("$cutoff", cutoffTs);
+            prune.ExecuteNonQuery();
+        }
+
+        // Uniform thinning across the 90-day span when exceeding count or byte cap.
+        var meta = new List<(long Ts, int Len)>();
+        long totalLen = 0;
+        using (var list = db.CreateCommand())
+        {
+            list.Transaction = tx;
+            list.CommandText = "SELECT ts, byte_len FROM timelapse_frames WHERE id=$id ORDER BY ts ASC";
+            list.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+            using var r = list.ExecuteReader();
+            while (r.Read())
+            {
+                var rowTs = r.GetInt64(0);
+                var rowLen = r.GetInt32(1);
+                meta.Add((rowTs, rowLen));
+                totalLen += rowLen;
+            }
+        }
+        while (meta.Count > MaxTimelapseFramesPerWidget || (totalLen > MaxTimelapseBytesPerWidget && meta.Count > 2))
+        {
+            // Drop the interior frame whose neighbors are closest in time (uniform coverage thinning).
+            int dropIdx = 1;
+            long smallestGap = long.MaxValue;
+            for (int i = 1; i < meta.Count - 1; i++)
+            {
+                var gap = meta[i + 1].Ts - meta[i - 1].Ts;
+                if (gap < smallestGap)
+                {
+                    smallestGap = gap;
+                    dropIdx = i;
+                }
+            }
+            var dropTs = meta[dropIdx].Ts;
+            totalLen -= meta[dropIdx].Len;
+            meta.RemoveAt(dropIdx);
+            using var del = db.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM timelapse_frames WHERE id=$id AND ts=$ts";
+            del.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+            del.Parameters.AddWithValue("$ts", dropTs);
+            del.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+        return true;
+    }
+
+    public IReadOnlyList<TimelapseFrame> QueryTimelapseFrames(Guid widgetId, DateTimeOffset? sinceUtc = null)
+    {
+        var cutoff = (sinceUtc ?? DateTimeOffset.UtcNow.AddDays(-Metrics.RetentionDays)).ToUnixTimeSeconds();
+        var list = new List<TimelapseFrame>();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT ts, hash, mime, data FROM timelapse_frames WHERE id=$id AND ts >= $cutoff ORDER BY ts ASC";
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        cmd.Parameters.AddWithValue("$cutoff", cutoff);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var ts = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(0));
+            var hash = reader.GetString(1);
+            var mime = reader.GetString(2);
+            try
+            {
+                var bytes = protect.Open((byte[])reader[3]);
+                list.Add(new TimelapseFrame(widgetId, ts, hash, mime, bytes));
+            }
+            catch (Exception ex) when (BadData(ex)) { }
+        }
+        return list;
     }
 
     public void DeletePushToken(Guid widgetId)
