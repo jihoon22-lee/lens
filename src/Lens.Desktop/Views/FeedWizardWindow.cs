@@ -48,8 +48,8 @@ internal sealed class FeedWizardWindow : Window
         rssHubOptions = Col(
             Field("RSSHub 인스턴스 주소 (설정에서 기본값 지정 가능)", rssHubBaseBox),
             Field("레시피 템플릿", rssHubRecipeBox),
-            rssHubParamPanel)
-        { Visibility = Visibility.Collapsed };
+            rssHubParamPanel);
+        rssHubOptions.Visibility = Visibility.Collapsed;
 
         void RebuildRecipeParams()
         {
