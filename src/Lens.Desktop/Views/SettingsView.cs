@@ -33,6 +33,10 @@ internal static class SettingsView
         var aiEndpoint = new TextBox { Text = options.LocalAi.Endpoint }.Named("로컬 AI 엔드포인트");
         var aiModel = new TextBox { Text = options.LocalAi.Model }.Named("로컬 AI 모델");
         var aiTimeout = new TextBox { Text = options.LocalAi.TimeoutSeconds.ToString(), MaxLength = 2 }.WidthOf(84).Named("로컬 AI 제한 시간");
+        var mcpEnabled = Switch("로컬 MCP 서버 활성화 (읽기 전용 · Named Pipe · 기본 꺼짐)", options.McpEnabled);
+        var pushEnabled = Switch("로컬 Push 센서 API 활성화 (기본 꺼짐)", options.PushEnabled);
+        var pushPort = new TextBox { Text = options.PushHttpPort.ToString(), MaxLength = 5 }.WidthOf(96).Named("Push 루프백 포트");
+        var iciPath = new TextBox { Text = options.IciExecutablePath }.Named("ici 실행 파일 경로");
         var quiet = Switch("방해 금지 시간 사용", options.Quiet);
         var from = new TextBox { Text = options.QuietFrom.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("시작 시각");
         var to = new TextBox { Text = options.QuietUntil.ToString("HH:mm"), MaxLength = 5 }.WidthOf(106).Named("종료 시각");
@@ -69,6 +73,11 @@ internal static class SettingsView
                 Warn(owner, "로컬 AI 주소는 보안상 루프백(127.0.0.1 / ::1 / localhost)만 허용됩니다.");
                 return;
             }
+            if (!int.TryParse(pushPort.Text, out var parsedPushPort) || (parsedPushPort != 0 && parsedPushPort is < 1024 or > 65535))
+            {
+                Warn(owner, "Push HTTP 루프백 포트는 0(사용 안 함) 또는 1024~65535 사이로 입력하세요.");
+                return;
+            }
             var previousStartup = Win.Startup;
             var changedStartup = startup.IsChecked != previousStartup;
             try
@@ -84,6 +93,10 @@ internal static class SettingsView
                     AllowPrivateFeeds = allowPrivateFeeds.IsChecked == true,
                     RssHubBaseUrl = trimmedHub,
                     LocalAi = localAiNext,
+                    McpEnabled = mcpEnabled.IsChecked == true,
+                    PushEnabled = pushEnabled.IsChecked == true,
+                    PushHttpPort = parsedPushPort,
+                    IciExecutablePath = iciPath.Text.Trim(),
                     Quiet = quiet.IsChecked == true,
                     QuietFrom = start,
                     QuietUntil = end
@@ -158,10 +171,64 @@ internal static class SettingsView
             ext.Children.Add(Line(new Border(), left: Btn("확장 폴더 열기", () => System.Diagnostics.Process.Start(
                 new System.Diagnostics.ProcessStartInfo(extensionFolder) { UseShellExecute = true }), glyph: "\uE8B7")).Marg(top: 14));
 
+        var channelList = Col(
+            Txt("외부 알림 채널 (옵트인)", 16, "Ink", true),
+            Txt("ntfy, Discord/Slack/Telegram Webhook, Apprise URL(ntfy://, discord://, slack://, tgram://, gotify://)을 등록합니다. 기본값은 위젯 내용 본문 미포함입니다.", 12, "Soft", wrap: true).Marg(top: 6, bottom: 10));
+        foreach (var ch in options.NotificationChannels)
+        {
+            var cid = ch.Id;
+            var label = string.IsNullOrWhiteSpace(ch.Name) ? ch.Kind.ToString() : ch.Name;
+            channelList.Children.Add(Line(
+                Row(Badge(ch.Kind.ToString()).Marg(right: 8), Txt(label, 13, "Ink", true)),
+                right: Btn("삭제", () =>
+                {
+                    space.Configure(space.Options with { NotificationChannels = space.Options.NotificationChannels.Where(x => x.Id != cid).ToArray() });
+                    redraw();
+                }, "Quiet")).Marg(bottom: 6));
+        }
+        channelList.Children.Add(Btn("채널 추가 (URL / Apprise)", () =>
+        {
+            var url = LensDialog.Prompt(owner, "외부 알림 채널 추가", "Webhook HTTPS URL 또는 Apprise URL을 입력하세요.");
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            var name = LensDialog.Prompt(owner, "채널 이름", "알림 채널의 표시 이름을 입력하세요.", "내 알림");
+            if (name == null)
+                return;
+            var kind = url.Contains("://", StringComparison.Ordinal) && !url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? NotificationChannelKind.Apprise
+                : url.Contains("discord.com/api/webhooks", StringComparison.OrdinalIgnoreCase) ? NotificationChannelKind.WebhookDiscord
+                : url.Contains("hooks.slack.com", StringComparison.OrdinalIgnoreCase) ? NotificationChannelKind.WebhookSlack
+                : NotificationChannelKind.Ntfy;
+            var cfg = new NotificationChannelConfig
+            {
+                Name = name.Trim(),
+                Kind = kind,
+                Enabled = true,
+                EndpointUrl = url.Trim(),
+                IncludeValueBody = false,
+                AllowPrivate = false
+            };
+            if (!cfg.Valid())
+            {
+                Warn(owner, "올바른 Webhook 또는 Apprise URL 형식이 아닙니다.");
+                return;
+            }
+            space.Configure(space.Options with { NotificationChannels = space.Options.NotificationChannels.Append(cfg).Take(12).ToArray() });
+            redraw();
+        }, glyph: "\uE710").Marg(top: 6));
+
+        var hubSection = Col(
+            Txt("Ambient Context Hub · 외부 연동", 16, "Ink", true).Marg(bottom: 10),
+            mcpEnabled,
+            Txt("위젯 설정에서 ‘MCP 노출’을 켠 위젯만 Lens.Native.exe --mcp로 읽기 전용 조회됩니다.", 11, "Muted", wrap: true).Marg(top: 4),
+            pushEnabled.Marg(top: 10),
+            Row(Txt("선택적 HTTP 루프백 포트 (0 = Named Pipe만)", 12, "Soft").Marg(right: 8), pushPort).Marg(top: 6),
+            Field("ici 실행 파일 경로 (선택, 비우면 자동 탐색)", iciPath).Marg(top: 12, bottom: 0));
+
         var close = Btn("lens 종료", shell.Quit, "Quiet");
         var version = typeof(Shell).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().First().InformationalVersion;
-        return Line(Scroll(Col(Box(general, pad: 20), Box(backup, pad: 20).Marg(top: 16), Box(ext, pad: 20).Marg(top: 16),
+        return Line(Scroll(Col(Box(general, pad: 20), Box(hubSection, pad: 20).Marg(top: 16), Box(channelList, pad: 20).Marg(top: 16), Box(backup, pad: 20).Marg(top: 16), Box(ext, pad: 20).Marg(top: 16),
             Line(Txt("lens   " + version, 12, "Muted"), right: close).Marg(top: 14)).Marg(right: 12)),
             top: Txt("설정", 25, "Ink", true).Marg(bottom: 20));
     }

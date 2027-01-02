@@ -304,7 +304,7 @@ public static class Schedule
     public static DateTimeOffset? Next(Widget w, Observation obs) => Next(w, obs, 1, null, null);
     public static DateTimeOffset? Next(Widget w, Observation obs, int intervalMultiplier, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
     {
-        if (w.Paused || w.DirectOnly || w.Source == SourceKind.Formula)
+        if (w.Paused || w.DirectOnly || w.Source is SourceKind.Formula or SourceKind.Push)
             return null;
         var scale = Math.Clamp(intervalMultiplier, 1, 4);
         var minutes = Math.Min(1440, w.Interval * scale * (1 << Math.Clamp(obs.NetworkFailures, 0, 3)));

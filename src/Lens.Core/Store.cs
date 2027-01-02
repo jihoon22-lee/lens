@@ -130,6 +130,11 @@ public sealed class Store : IDisposable
             options.RssHubBaseUrl == null ||
             (options.RssHubBaseUrl.Length > 0 && !Wire.IsWeb(options.RssHubBaseUrl)) ||
             options.LocalAi == null || !options.LocalAi.Valid() ||
+            options.PushHttpPort is < 0 or > 65535 ||
+            options.IciExecutablePath == null || options.IciExecutablePath.Length > 512 ||
+            options.NotificationChannels == null || options.NotificationChannels.Length > 12 ||
+            options.NotificationChannels.Any(c => c?.Valid() != true) ||
+            options.NotificationChannels.Select(c => c.Id).Distinct(StringComparer.Ordinal).Count() != options.NotificationChannels.Length ||
             (options.BoardLayouts != null && (options.BoardLayouts.Count > 24 ||
                 options.BoardLayouts.Any(pair => pair.Key is not { Length: > 0 and <= 60 } || pair.Value?.Valid() != true))))
             throw new InvalidDataException("화면과 그룹 설정을 확인하세요.");
@@ -690,6 +695,53 @@ public sealed class Store : IDisposable
             catch (Exception ex) when (BadData(ex)) { }
         }
         return result;
+    }
+
+    public void SavePushToken(Guid widgetId, byte[] tokenHash, PushSourceConfig meta)
+    {
+        if (widgetId == Guid.Empty || tokenHash is not { Length: 32 } || meta == null || !meta.Valid())
+            throw new InvalidDataException("유효하지 않은 Push 토큰 정보입니다.");
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO push_tokens VALUES($id,$hash,$meta,$seen)";
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        cmd.Parameters.AddWithValue("$hash", tokenHash);
+        cmd.Parameters.AddWithValue("$meta", Encode(meta));
+        cmd.Parameters.AddWithValue("$seen", DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
+
+    public byte[]? LoadPushTokenHash(Guid widgetId)
+    {
+        using var cmd = Command("SELECT token_hash FROM push_tokens WHERE widget_id=$id", null, widgetId, null);
+        return cmd.ExecuteScalar() as byte[];
+    }
+
+    public Dictionary<Guid, byte[]> LoadAllPushTokenHashes()
+    {
+        var map = new Dictionary<Guid, byte[]>();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT widget_id, token_hash FROM push_tokens";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (Guid.TryParseExact(reader.GetString(0), "N", out var id) && reader[1] is byte[] hash && hash.Length == 32)
+                map[id] = hash;
+        }
+        return map;
+    }
+
+    public void TouchPushSeen(Guid widgetId, DateTimeOffset seenUtc)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE push_tokens SET last_seen=$seen WHERE widget_id=$id";
+        cmd.Parameters.AddWithValue("$seen", seenUtc.ToUnixTimeSeconds());
+        cmd.Parameters.AddWithValue("$id", widgetId.ToString("N"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeletePushToken(Guid widgetId)
+    {
+        Write("DELETE FROM push_tokens WHERE widget_id=$id", null, widgetId);
     }
 
     public void DeleteHealingProposal(Guid widgetId)

@@ -34,6 +34,8 @@ internal sealed class Workspace : IDisposable
     readonly HashSet<Guid> retryAfterResume = [];
     readonly Dictionary<Guid, int> targetFailureStreak = [];
     readonly Dictionary<Guid, HealingProposal> healingProposals = [];
+    readonly Dictionary<Guid, byte[]> pushTokenHashes = [];
+    readonly PushRateLimiter pushLimiter = new();
     DateTimeOffset lastTick = DateTimeOffset.MinValue;
     public Options Options { get; private set; }
     public event Action<Guid>? Changed;
@@ -67,6 +69,11 @@ internal sealed class Workspace : IDisposable
         {
             if (widgets.ContainsKey(pid))
                 healingProposals[pid] = proposal;
+        }
+        foreach (var (wid, hash) in Store.LoadAllPushTokenHashes())
+        {
+            if (widgets.ContainsKey(wid))
+                pushTokenHashes[wid] = hash;
         }
         if (Store.NeedsUpgrade)
         {
@@ -216,7 +223,7 @@ internal sealed class Workspace : IDisposable
     }
     public bool BatteryPaused => Options.Battery == BatteryPolicy.PauseOnBattery && IsOnBattery();
     int IntervalScale => Options.Battery == BatteryPolicy.SlowOnBattery && IsOnBattery() ? 2 : 1;
-    bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && w.Source != SourceKind.Formula && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
+    bool CanSchedule(Widget w) => !Paused(w) && !BatteryPaused && !w.DirectOnly && w.Source is not (SourceKind.Formula or SourceKind.Push) && !Store.SettingsDamaged && !Store.SampleDamaged(w.Id);
     public void OnPowerStatusChanged()
     {
         if (closed)
@@ -443,6 +450,7 @@ internal sealed class Workspace : IDisposable
         observations.Remove(id);
         healingProposals.Remove(id);
         targetFailureStreak.Remove(id);
+        pushTokenHashes.Remove(id);
         Feeds.ClearCache(id);
         ReleaseWidgetImage(id);
         Invalidate(id);
@@ -525,11 +533,155 @@ internal sealed class Workspace : IDisposable
         var delay = next == null ? 10000 : Math.Clamp(Math.Ceiling((next.Value - now).TotalMilliseconds), 200, 10000);
         timer.Interval = TimeSpan.FromMilliseconds(delay);
     }
+    public string RotatePushToken(Widget w)
+    {
+        var token = PushToken.Generate();
+        var hash = PushToken.Hash(token);
+        var cfg = w.Push ?? new PushSourceConfig();
+        Store.SavePushToken(w.Id, hash, cfg);
+        pushTokenHashes[w.Id] = hash;
+        Diagnostics.Record("push", "token_rotated");
+        return token;
+    }
+
+    public Platform.PushIngestResult IngestPush(Guid widgetId, string? token, PushPayload payload)
+    {
+        if (closed || Find(widgetId) is not { Source: SourceKind.Push } w || w.Push == null)
+            return new(false, 404, "unknown push widget");
+        if (!pushTokenHashes.TryGetValue(widgetId, out var expectedHash) || !PushToken.Verify(token, expectedHash))
+        {
+            Diagnostics.Record("push", "auth_failed");
+            return new(false, 401, "invalid token");
+        }
+        if (!pushLimiter.Allow(widgetId, w.Push.RateLimitPerMinute))
+        {
+            Diagnostics.Record("push", "rate_limited");
+            return new(false, 429, "rate limit exceeded");
+        }
+        if (!payload.Valid())
+            return new(false, 400, "invalid payload");
+
+        var now = payload.Timestamp?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
+        var reading = payload.ToReading(w.Name, w.Push.Unit);
+        var snap = new Snapshot(reading, [], [], [], now);
+        var prev = Last(widgetId);
+        var isAnomaly = CheckAnomaly(w, snap);
+        var assessment = Comparison.Observe(w, prev, snap, Options, isAnomaly: isAnomaly);
+        assessment = assessment with
+        {
+            Observation = assessment.Observation with
+            {
+                Attempted = now,
+                Error = "",
+                FailureKind = ErrorKind.None,
+                MissedFrom = null,
+                MissedUntil = null
+            }
+        };
+        Set(w, assessment.Observation, assessment.Change, invalidate: false, confirmSince: assessment.ConfirmSince, metricValue: assessment.MetricValue);
+        Store.TouchPushSeen(widgetId, now);
+        if (assessment.Notify)
+            Notify?.Invoke(w, Comparison.Describe(w, reading));
+        if (assessment.Change is { } ch)
+            _ = EvaluateSemanticAlertAsync(w, ch, versions.GetValueOrDefault(w.Id));
+        _ = EvaluateFormulaDependents([widgetId]);
+        return new(true, 200, "ok");
+    }
+
+    public McpWidgetSummary[] ExposedMcpWidgets(string? group = null, bool issuesOnly = false) =>
+        widgets.Values
+            .Where(w => w.ExposeToMcp)
+            .Where(w => string.IsNullOrEmpty(group) || string.Equals(w.Group, group, StringComparison.Ordinal))
+            .Where(w => !issuesOnly || Last(w.Id).Error.Length > 0)
+            .Select(w =>
+            {
+                var obs = Last(w.Id);
+                return new McpWidgetSummary(
+                    w.Id,
+                    w.Name,
+                    w.Group,
+                    w.Target.Kind,
+                    w.Source.ToString().ToLowerInvariant(),
+                    McpProtocolHandler.SafeHost(w.Url, w.Source),
+                    Status(w),
+                    obs.Last?.Time,
+                    obs.Error.Length > 0);
+            })
+            .ToArray();
+
+    public McpWidgetLatest? GetMcpLatest(Guid id)
+    {
+        if (Find(id) is not { ExposeToMcp: true } w)
+            return null;
+        var obs = Last(id);
+        var reading = obs.Last?.Reading;
+        return new McpWidgetLatest(
+            w.Id,
+            w.Name,
+            w.Target.Kind,
+            reading?.Kind == "value" ? reading.Text : "",
+            reading?.Kind == "list" ? reading.Headers : [],
+            reading?.Kind == "list" ? reading.Rows.Take(30).ToArray() : [],
+            Status(w),
+            obs.Error.Length > 0,
+            obs.FailureKind.ToString(),
+            obs.Last?.Time,
+            obs.MissedFrom,
+            obs.MissedUntil);
+    }
+
+    public McpWidgetTrend? GetMcpTrend(Guid id, string range)
+    {
+        if (Find(id) is not { ExposeToMcp: true } w)
+            return null;
+        var hours = range switch { "24h" => 24, "30d" => 24 * 30, "90d" => 24 * 90, _ => 24 * 7 };
+        var now = DateTimeOffset.UtcNow;
+        var points = Store.QueryMetrics(id, now.AddHours(-hours), now.AddMinutes(1));
+        var summary = Metrics.Summarize(points);
+        var analytics = AnomalyEngine.Analyze(points, w.Rule, w.Rule.Sensitivity);
+        return new McpWidgetTrend(id, range, summary, Metrics.Downsample(points, 180).ToArray(), analytics.LatestAnomaly, analytics.ThresholdEta);
+    }
+
+    public McpWidgetChanges? GetMcpChanges(Guid id, int limit)
+    {
+        if (Find(id) is not { ExposeToMcp: true })
+            return null;
+        var entries = Store.History(id)
+            .Take(Math.Clamp(limit, 1, 50))
+            .Select(h => new McpWidgetChangeEntry(h.Time, h.Alert, h.Summary, h.Before, h.After))
+            .ToArray();
+        return new McpWidgetChanges(id, entries);
+    }
+
+    void CheckPushStaleness(DateTimeOffset now)
+    {
+        foreach (var w in widgets.Values.Where(x => x.Source == SourceKind.Push && !Paused(x) && x.Push != null).ToArray())
+        {
+            var obs = Last(w.Id);
+            if (obs.Attempted is not { } lastSeen)
+                continue;
+            if (now - lastSeen <= TimeSpan.FromMinutes(w.Push!.ExpectedEveryMinutes))
+                continue;
+            if (obs.Error.Length > 0 && obs.MissedFrom != null)
+                continue;
+            var staleObs = obs with
+            {
+                Error = $"신호 대기 초과 (마지막 수신 {Time(lastSeen)})",
+                FailureKind = ErrorKind.Network,
+                MissedFrom = lastSeen.AddMinutes(w.Push.ExpectedEveryMinutes),
+                MissedUntil = now
+            };
+            observations[w.Id] = staleObs;
+            Changed?.Invoke(w.Id);
+        }
+    }
+
     void Tick()
     {
         if (closed)
             return;
         var now = DateTimeOffset.UtcNow;
+        CheckPushStaleness(now);
         if (now - lastTick > TimeSpan.FromSeconds(35))
         {
             var scale = IntervalScale;
@@ -631,7 +783,7 @@ internal sealed class Workspace : IDisposable
     public Task RefreshVisible() => Refresh(widgets.Values.Where(CanSchedule));
     Task Refresh(IEnumerable<Widget> items)
     {
-        var due = items.Where(w => !w.DirectOnly && w.Source != SourceKind.Formula && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
+        var due = items.Where(w => !w.DirectOnly && w.Source is not (SourceKind.Formula or SourceKind.Push) && !busy.Contains(w.Id) && widgets.ContainsKey(w.Id)).ToArray();
         var webDue = due.Where(w => w.Source == SourceKind.Web);
         var feedDue = due.Where(w => w.Source is SourceKind.Json or SourceKind.Feed);
         return Task.WhenAll(
